@@ -33,7 +33,11 @@ describe('APP_MODE separation (product vs demo)', () => {
   it('product mode requires auth (401 signed out) and hides all demo-only routes with 404 when signed in', async () => {
     const health = await callWorker('/api/health', {}, 'product');
     expect(health.status).toBe(200);
-    expect(await health.json()).toEqual({ ok: true, mode: 'product', today: baseEnv.DEMO_TODAY });
+    const h = (await health.json()) as { ok: boolean; mode: string; today: string };
+    expect(h.ok).toBe(true);
+    expect(h.mode).toBe('product');
+    expect(h.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(h.today).not.toBe(baseEnv.DEMO_TODAY);
 
     const cookie = await makeProductSessionCookie();
     const demoOnly: [string, string][] = [

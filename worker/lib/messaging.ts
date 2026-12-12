@@ -3,13 +3,14 @@
 // Nothing leaves this system: no real phone receives these messages.
 import type { Lang } from '../../shared/types';
 import { respond } from './ai';
-import { type Env, HttpError, isDemo, nowISO, LANG_NAME } from './util';
+import { getOrg } from './org';
+import { type Env, HttpError, addDays, isDemo, nowISO, todayISO, LANG_NAME } from './util';
 
 type Row = Record<string, any>;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function event(env: Env, orgId: number, messageId: number, status: string, payload: object = {}) {
-  const at = nowISO(env);
+async function event(env: Env, orgId: number, timeZone: string, messageId: number, status: string, payload: object = {}) {
+  const at = nowISO(env, timeZone);
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO message_events (org_id, message_id, status, payload, at) VALUES (?,?,?,?,?)`).bind(orgId, messageId, status, JSON.stringify(payload), at),
     env.DB.prepare(`UPDATE messages SET status=?, updated_at=? WHERE id=? AND org_id=?`).bind(status, at, messageId, orgId),
@@ -17,6 +18,7 @@ async function event(env: Env, orgId: number, messageId: number, status: string,
 }
 
 export async function send(env: Env, orgId: number, ctx: { waitUntil(p: Promise<unknown>): void }, followupId: number, channel: 'whatsapp' | 'sms') {
+  const org = await getOrg(env, orgId);
   const fu = await env.DB.prepare(
     `SELECT fu.*, f.phone, f.primary_contact_name, f.language AS flang, k.first_name
      FROM followups fu
@@ -27,7 +29,7 @@ export async function send(env: Env, orgId: number, ctx: { waitUntil(p: Promise<
   if (!fu) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
   if (!fu.draft_text) throw new HttpError(400, 'no_draft', 'There is no message to send yet.');
   if (fu.status === 'sent' || fu.status === 'replied') throw new HttpError(409, 'already_sent', 'This message was already sent.');
-  const now = nowISO(env);
+  const now = nowISO(env, org.time_zone);
   const wamid = `wamid.HBgL${crypto.randomUUID().replace(/-/g, '').slice(0, 20).toUpperCase()}`;
   const r = await env.DB.prepare(
     `INSERT INTO messages (org_id, followup_id, family_id, channel, direction, to_number, body, provider, provider_message_id, status, created_at, updated_at)
@@ -43,17 +45,17 @@ export async function send(env: Env, orgId: number, ctx: { waitUntil(p: Promise<
   // Status webhooks and simulated parent reply (demo sandbox only)
   if (isDemo(env)) {
     ctx.waitUntil((async () => {
-      await sleep(1200); await event(env, orgId, mid, 'sent', { conversation: { origin: { type: 'utility' } } });
-      await sleep(1800); await event(env, orgId, mid, 'delivered');
-      await sleep(4500); await event(env, orgId, mid, 'read');
+      await sleep(1200); await event(env, orgId, org.time_zone, mid, 'sent', { conversation: { origin: { type: 'utility' } } });
+      await sleep(1800); await event(env, orgId, org.time_zone, mid, 'delivered');
+      await sleep(4500); await event(env, orgId, org.time_zone, mid, 'read');
       await sleep(3500);
-      try { await simulateReply(env, orgId, followupId, mid, fu); } catch (e) { console.error('sandbox reply failed', e); }
+      try { await simulateReply(env, orgId, org.time_zone, followupId, mid, fu); } catch (e) { console.error('sandbox reply failed', e); }
     })());
   }
   return mid;
 }
 
-async function simulateReply(env: Env, orgId: number, followupId: number, outId: number, fu: Row) {
+async function simulateReply(env: Env, orgId: number, timeZone: string, followupId: number, outId: number, fu: Row) {
   const still = await env.DB.prepare(`SELECT status FROM followups WHERE id=? AND org_id=?`).bind(followupId, orgId).first<Row>();
   if (!still || still.status !== 'sent') return;
   const lang = (fu.flang || fu.language || 'en') as Lang;
@@ -64,7 +66,7 @@ async function simulateReply(env: Env, orgId: number, followupId: number, outId:
     effort: 'none', timeoutMs: 20000,
   });
   const j = JSON.parse(raw) as { reply: string; english: string };
-  const now = nowISO(env);
+  const now = nowISO(env, timeZone);
   const r = await env.DB.prepare(
     `INSERT INTO messages (org_id, followup_id, family_id, channel, direction, to_number, body, provider, provider_message_id, status, created_at, updated_at)
      VALUES (?,?,?, 'whatsapp', 'in', NULL, ?, 'whatsapp_sandbox', ?, 'received', ?, ?)`,
@@ -79,9 +81,10 @@ async function simulateReply(env: Env, orgId: number, followupId: number, outId:
 }
 
 export async function markCalled(env: Env, orgId: number, followupId: number, note?: string) {
+  const org = await getOrg(env, orgId);
   const fu = await env.DB.prepare(`SELECT * FROM followups WHERE id=? AND org_id=?`).bind(followupId, orgId).first<Row>();
   if (!fu) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
-  const now = nowISO(env);
+  const now = nowISO(env, org.time_zone);
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO contacts (org_id, family_id, kid_id, followup_id, kind, body, happened_at) VALUES (?,?,?,?, 'call', ?, ?)`).bind(orgId, fu.family_id, fu.kid_id, followupId, note || 'Called the family.', now),
     env.DB.prepare(`UPDATE followups SET status='closed', closed_at=?, updated_at=? WHERE id=? AND org_id=?`).bind(now, now, followupId, orgId),
@@ -89,9 +92,10 @@ export async function markCalled(env: Env, orgId: number, followupId: number, no
 }
 
 export async function markReplied(env: Env, orgId: number, followupId: number, body?: string) {
+  const org = await getOrg(env, orgId);
   const fu = await env.DB.prepare(`SELECT * FROM followups WHERE id=? AND org_id=?`).bind(followupId, orgId).first<Row>();
   if (!fu) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
-  const now = nowISO(env);
+  const now = nowISO(env, org.time_zone);
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO contacts (org_id, family_id, kid_id, followup_id, kind, body, happened_at) VALUES (?,?,?,?, 'reply', ?, ?)`).bind(orgId, fu.family_id, fu.kid_id, followupId, body || 'Family replied (logged by staff).', now),
     env.DB.prepare(`UPDATE followups SET status='replied', replied_at=?, updated_at=? WHERE id=? AND org_id=?`).bind(now, now, followupId, orgId),
@@ -99,16 +103,19 @@ export async function markReplied(env: Env, orgId: number, followupId: number, b
 }
 
 export async function markNotNeeded(env: Env, orgId: number, followupId: number) {
+  const org = await getOrg(env, orgId);
   const fu = await env.DB.prepare(`SELECT id FROM followups WHERE id=? AND org_id=?`).bind(followupId, orgId).first<Row>();
   if (!fu) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
-  const now = nowISO(env);
+  const now = nowISO(env, org.time_zone);
   await env.DB.prepare(`UPDATE followups SET status='not_needed', closed_at=?, updated_at=? WHERE id=? AND org_id=?`).bind(now, now, followupId, orgId).run();
 }
 
 /** Nightly nudge: sent more than 3 days ago with no reply → back to the call list. */
 export async function nudgeStale(env: Env, orgId: number) {
-  const cutoff = new Date(new Date(env.DEMO_TODAY + 'T12:00:00Z').getTime() - 3 * 86400000).toISOString().slice(0, 10);
+  const org = await getOrg(env, orgId);
+  const cutoff = addDays(todayISO(env, org.time_zone), -3);
   const stale = (await env.DB.prepare(`SELECT id FROM followups WHERE org_id=? AND status='sent' AND sent_at < ?`).bind(orgId, cutoff).all()).results as Row[];
-  for (const s of stale) await env.DB.prepare(`UPDATE followups SET status='open', updated_at=? WHERE id=? AND org_id=?`).bind(nowISO(env), s.id, orgId).run();
+  const now = nowISO(env, org.time_zone);
+  for (const s of stale) await env.DB.prepare(`UPDATE followups SET status='open', updated_at=? WHERE id=? AND org_id=?`).bind(now, s.id, orgId).run();
   return stale.length;
 }

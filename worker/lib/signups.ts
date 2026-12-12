@@ -2,7 +2,8 @@
 // before it is saved, so the same mother never ends up on three lists.
 import type { ImportResult, Lang, SignupForm, SignupResult } from '../../shared/types';
 import { decide } from './ai';
-import { type Env, HttpError, nameScore, normalize, nowISO } from './util';
+import { getOrg } from './org';
+import { type Env, HttpError, isDemo, nameScore, normalize, nowISO, todayISO } from './util';
 
 type Row = Record<string, any>;
 const digits = (s: string | null | undefined) => String(s || '').replace(/\D/g, '').slice(-10);
@@ -33,12 +34,14 @@ async function resolveMany(env: Env, orgId: number, forms: SignupForm[]) {
     kids: [...new Map(blocks.flatMap((b) => b.kc.map((c) => [c.k.id, c.k]))).values()].map((k) => ({ id: `K${k.id}`, name: `${k.first_name} ${k.last_name}`, nickname: k.preferred_name, grade: k.grade, school: k.school, family: `F${k.family_id}` })),
   };
   let probs = new Map<string, number>();
-  try {
-    const ans = await decide(env, orgId, 'signup_match', data, questions, 'A youth program receives sign-ups from a web form. Decide which ones are families and kids it already serves.');
-    for (const [k, v] of ans) if (v.type === 'predicate') probs.set(k, v.probability);
-  } catch (e) {
-    console.error('decisions failed for signups, using similarity', e);
-    for (const b of blocks) { for (const c of b.fc) probs.set(`s${b.i}_f${c.x.id}`, Math.min(0.97, c.s)); for (const c of b.kc) probs.set(`s${b.i}_k${c.k.id}`, Math.min(0.97, c.s)); }
+  if (questions.length) {
+    try {
+      const ans = await decide(env, orgId, 'signup_match', data, questions, 'A youth program receives sign-ups from a web form. Decide which ones are families and kids it already serves.');
+      for (const [k, v] of ans) if (v.type === 'predicate') probs.set(k, v.probability);
+    } catch (e) {
+      console.error('decisions failed for signups, using similarity', e);
+      for (const b of blocks) { for (const c of b.fc) probs.set(`s${b.i}_f${c.x.id}`, Math.min(0.97, c.s)); for (const c of b.kc) probs.set(`s${b.i}_k${c.k.id}`, Math.min(0.97, c.s)); }
+    }
   }
   return blocks.map((b) => {
     const fam = b.fc.map((c) => ({ c, p: probs.get(`s${b.i}_f${c.x.id}`) ?? 0 })).sort((a, z) => z.p - a.p)[0];
@@ -47,11 +50,12 @@ async function resolveMany(env: Env, orgId: number, forms: SignupForm[]) {
   });
 }
 
-async function save(env: Env, orgId: number, source: string, res: Awaited<ReturnType<typeof resolveMany>>[number]): Promise<SignupResult> {
+async function save(env: Env, orgId: number, timeZone: string, source: string, res: Awaited<ReturnType<typeof resolveMany>>[number]): Promise<SignupResult> {
   const t0 = Date.now();
   const { b, fam, kid } = res;
   const f = b.f;
-  const now = nowISO(env);
+  const now = nowISO(env, timeZone);
+  const today = todayISO(env, timeZone);
   let familyId: number, familyName: string, existingFam = false, kidId: number, kidName = `${f.kid_first} ${f.kid_last}`, existingKid = false;
   const famP = fam?.p ?? 0;
   if (fam && famP >= 0.85) {
@@ -67,8 +71,11 @@ async function save(env: Env, orgId: number, source: string, res: Awaited<Return
   if (kid && kidP >= 0.85 && (!existingFam || kid.c.k.family_id === familyId)) {
     kidId = kid.c.k.id; kidName = `${kid.c.k.first_name} ${kid.c.k.last_name}`; existingKid = true;
   } else {
+    const defaultSite = isDemo(env)
+      ? (f.neighborhood?.toLowerCase().includes('river') ? 'West Little River CC' : 'Citrus Grove MS')
+      : (f.neighborhood || '');
     const r = await env.DB.prepare(`INSERT INTO kids (org_id, family_id, first_name, last_name, school, grade, program, site, enrolled_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
-      .bind(orgId, familyId, f.kid_first, f.kid_last, f.school, f.grade, f.program, f.neighborhood?.toLowerCase().includes('river') ? 'West Little River CC' : 'Citrus Grove MS', env.DEMO_TODAY, now).run();
+      .bind(orgId, familyId, f.kid_first, f.kid_last, f.school, f.grade, f.program, defaultSite, today, now).run();
     kidId = Number(r.meta.last_row_id);
   }
   await env.DB.prepare(`INSERT OR IGNORE INTO aliases (org_id, entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES (?, 'kid',?,?,?,'form',?,?)`).bind(orgId, kidId, `${f.kid_first} ${f.kid_last}`, normalize(`${f.kid_first} ${f.kid_last}`), existingKid ? kidP : 1, now).run();
@@ -94,13 +101,15 @@ function validate(f: Partial<SignupForm>): SignupForm {
 
 export async function submit(env: Env, orgId: number, body: Partial<SignupForm>): Promise<SignupResult> {
   const t0 = Date.now();
+  const org = await getOrg(env, orgId);
   const f = validate(body);
   const [res] = await resolveMany(env, orgId, [f]);
-  const out = await save(env, orgId, 'webform', res);
+  const out = await save(env, orgId, org.time_zone, 'webform', res);
   return { ...out, ms: Date.now() - t0 };
 }
 
 export async function importCsv(env: Env, orgId: number, text: string): Promise<ImportResult> {
+  const org = await getOrg(env, orgId);
   const lines = text.replace(/\r/g, '').split('\n').filter((l) => l.trim());
   if (lines.length < 2) throw new HttpError(400, 'empty', 'That file has no rows.');
   const split = (l: string) => { const out: string[] = []; let cur = '', q = false; for (const ch of l) { if (ch === '"') q = !q; else if (ch === ',' && !q) { out.push(cur); cur = ''; } else cur += ch; } out.push(cur); return out.map((s) => s.trim()); };
@@ -122,7 +131,7 @@ export async function importCsv(env: Env, orgId: number, text: string): Promise<
   const resolved = await resolveMany(env, orgId, forms);
   const results: ImportResult['results'] = [];
   for (let i = 0; i < resolved.length; i++) {
-    const s = await save(env, orgId, 'spreadsheet import', resolved[i]);
+    const s = await save(env, orgId, org.time_zone, 'spreadsheet import', resolved[i]);
     results.push({ row: i + 2, kid: s.kid.name, guardian: `${forms[i].guardian_first} ${forms[i].guardian_last}`.trim(), status: s.status, probability: s.probability, matched_to: s.family.existing ? `${s.family.name} family` : null });
   }
   return { rows: results.length, linked: results.filter((r) => r.status === 'linked').length, created: results.filter((r) => r.status === 'new').length, review: results.filter((r) => r.status === 'review').length, results };

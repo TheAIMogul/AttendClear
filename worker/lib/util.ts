@@ -1,16 +1,62 @@
-// Small shared helpers: dates on the frozen demo clock, name normalization, string similarity.
+// Small shared helpers: real org-timezone clock (frozen in demo mode), name normalization, string similarity.
 
 export type AppMode = 'demo' | 'product';
 export type Env = Cloudflare.Env & { OPENAI_API_KEY?: string; AI_GATEWAY_ID: string; APP_MODE?: string };
 export const isDemo = (env: Env): boolean => env.APP_MODE === 'demo';
 
-/** The demo clock: date frozen at DEMO_TODAY, time of day is the real current time in Miami. */
-export function nowISO(env: Env): string {
-  const t = new Date();
-  const hm = t.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'America/New_York' });
-  return `${env.DEMO_TODAY}T${hm}`;
+const DEFAULT_TZ = 'America/New_York';
+
+function dateParts(timeZone = DEFAULT_TZ, date = new Date()): { year: string; month: string; day: string; hour: string; minute: string; second: string } {
+  const fmt = (tz: string) => new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = fmt(timeZone || DEFAULT_TZ);
+  } catch {
+    parts = fmt(DEFAULT_TZ);
+  }
+  const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value ?? '00';
+  const rawHour = get('hour');
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: rawHour === '24' ? '00' : rawHour,
+    minute: get('minute'),
+    second: get('second'),
+  };
 }
-export const today = (env: Env) => env.DEMO_TODAY as string;
+
+export function localHour(timeZone = DEFAULT_TZ, date = new Date()): number {
+  return Number(dateParts(timeZone, date).hour);
+}
+
+/** Real current YYYY-MM-DD in the org's time zone in product mode; frozen DEMO_TODAY in demo mode. */
+export function todayISO(env: Env, timeZone = DEFAULT_TZ): string {
+  if (isDemo(env)) return env.DEMO_TODAY as string;
+  const p = dateParts(timeZone);
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+/** Real current YYYY-MM-DDTHH:MM:SS in the org's time zone in product mode; frozen DEMO_TODAY + Miami time in demo mode. */
+export function nowISO(env: Env, timeZone = DEFAULT_TZ): string {
+  if (isDemo(env)) {
+    const p = dateParts(DEFAULT_TZ);
+    return `${env.DEMO_TODAY}T${p.hour}:${p.minute}:${p.second}`;
+  }
+  const p = dateParts(timeZone);
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}`;
+}
+
+export const today = (env: Env, timeZone = DEFAULT_TZ) => todayISO(env, timeZone);
 
 export function addDays(iso: string, n: number): string {
   const d = new Date(iso.slice(0, 10) + 'T12:00:00Z');
@@ -123,3 +169,11 @@ export function toBase64(buf: ArrayBuffer): string {
 export const LANG_NAME: Record<string, string> = { en: 'English', es: 'Spanish', ht: 'Haitian Creole' };
 export const SITE_SHORT: Record<string, string> = { 'Citrus Grove MS': 'Citrus Grove', 'West Little River CC': 'West Little River', 'Tidepath office': 'Office' };
 export const PROGRAM_LABEL: Record<string, string> = { mentoring: 'Mentoring', workshop: 'Workshops', counseling: 'Counseling' };
+
+export function shortSite(env: Env, site: string): string {
+  return isDemo(env) ? (SITE_SHORT[site] ?? site) : site;
+}
+
+export function programLabel(program: string): string {
+  return PROGRAM_LABEL[program] ?? (program ? program[0].toUpperCase() + program.slice(1) : program);
+}

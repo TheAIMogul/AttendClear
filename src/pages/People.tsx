@@ -5,6 +5,7 @@ import { api, errMsg } from '../api'
 import { useApp } from '../components/AppContext'
 import { Avatar, EmptyState, ErrorState, Icon, Seg, SevPill, Shimmer, Strip, useApi, useDebounced } from '../components/ui'
 import { LANG_NAME, LANG_SHORT, PROGRAM, fmtDay, fmtWhen, gradeLabel, hrs, initials, pct, plural, prob } from '../format'
+import { IS_DEMO } from '../mode'
 
 type Tab = 'kids' | 'families' | 'mentors' | 'signups'
 
@@ -28,6 +29,7 @@ function Kids() {
   const flag = sp.get('flag') ?? ''
   const [sites, setSites] = useState<string[]>([])
   const kids = useApi(() => api.kids({ q: dq, program, site, flag }), [dq, program, site, flag])
+  const hasFilters = !!(dq || program || site || flag)
 
   useEffect(() => {
     api.kids({}).then((all: KidListItem[]) => setSites([...new Set(all.map((k) => k.site))].filter(Boolean).sort()), () => {})
@@ -42,7 +44,12 @@ function Kids() {
     <section className="card">
       <div className="searchbox">
         <Icon name="search" />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search any spelling, like Dariel Rmz" aria-label="Search kids" />
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder={IS_DEMO ? 'Search any spelling, like Dariel Rmz' : 'Search kids by name, school, or spelling'}
+          aria-label="Search kids"
+        />
         {kids.loading && <span className="spin dk" />}
       </div>
       <div className="filters" role="group" aria-label="Filters">
@@ -50,7 +57,7 @@ function Kids() {
         {(Object.keys(PROGRAM) as Program[]).map((p) => (
           <button key={p} className={`pill${program === p ? ' on' : ''}`} aria-pressed={program === p} onClick={() => setParam('program', program === p ? '' : p)}>{PROGRAM[p]}</button>
         ))}
-        <span style={{ width: 1, height: 22, background: 'var(--line)' }} />
+        {sites.length > 0 && <span style={{ width: 1, height: 22, background: 'var(--line)' }} />}
         {sites.map((s) => (
           <button key={s} className={`pill${site === s ? ' on' : ''}`} aria-pressed={site === s} onClick={() => setParam('site', site === s ? '' : s)}>{s}</button>
         ))}
@@ -60,8 +67,17 @@ function Kids() {
       <div style={{ marginTop: 10 }}>
         {kids.error ? <ErrorState error={kids.error} onRetry={kids.reload} inCard={false} />
           : !kids.data ? <ListSkeleton />
-          : kids.data.length === 0 ? <EmptyState text={dq ? `Nobody matches "${dq}".` : 'No kids match these filters.'} action={<button className="btn ghost sm" onClick={() => { setQ(''); setSp({ tab: 'kids' }, { replace: true }) }}>Clear filters</button>} />
-          : (
+          : kids.data.length === 0 ? (
+            hasFilters ? (
+              <EmptyState text={dq ? `Nobody matches "${dq}".` : 'No kids match these filters.'} action={<button className="btn ghost sm" onClick={() => { setQ(''); setSp({ tab: 'kids' }, { replace: true }) }}>Clear filters</button>} />
+            ) : (
+              <EmptyState
+                title="No kids in your roster yet"
+                text="Import a spreadsheet of enrolled families or snap your first sign-in sheet to add kids automatically."
+                action={<Link className="btn dark sm" to="/people?tab=signups">Import a roster</Link>}
+              />
+            )
+          ) : (
             <div className="list plist">
               <div className="sub" style={{ fontSize: 13, padding: '4px 10px' }}>{plural(kids.data.length, 'kid')}</div>
               {kids.data.map((k) => (
@@ -93,7 +109,13 @@ function Families() {
   if (fams.error) return <ErrorState error={fams.error} onRetry={fams.reload} />
   return (
     <section className="card">
-      {!fams.data ? <ListSkeleton /> : fams.data.length === 0 ? <EmptyState text="No families yet." action={<Link className="btn dark sm" to="/signup">Sign up a family</Link>} /> : (
+      {!fams.data ? <ListSkeleton /> : fams.data.length === 0 ? (
+        <EmptyState
+          title="No families yet"
+          text="Import a roster spreadsheet to add families and guardians with their preferred language."
+          action={<Link className="btn dark sm" to={IS_DEMO ? '/signup' : '/people?tab=signups'}>{IS_DEMO ? 'Sign up a family' : 'Import a roster'}</Link>}
+        />
+      ) : (
         <div className="list plist">
           {fams.data.map((f) => (
             <Link key={f.id} to={`/people/families/${f.id}`} className="li">
@@ -123,13 +145,19 @@ function Mentors() {
   const dupes = ms.data?.reduce((a, m) => a + m.dupes, 0) ?? 0
   return (
     <section className="card">
-      {ms.data && (
+      {ms.data && ms.data.length > 0 && (
         <div className="head" style={{ padding: '0 10px 8px' }}>
           <span className="sub">{plural(ms.data.length, 'mentor')} · {hrs(total)} hours this quarter</span>
           {dupes > 0 && <span className="pill wash">{plural(dupes, 'double report')} counted once</span>}
         </div>
       )}
-      {!ms.data ? <ListSkeleton /> : ms.data.length === 0 ? <EmptyState text="No mentors yet." /> : (
+      {!ms.data ? <ListSkeleton /> : ms.data.length === 0 ? (
+        <EmptyState
+          title="No mentors yet"
+          text="Mentors and volunteer hours appear here once sessions are captured."
+          action={<Link className="btn dark sm" to="/snap">Snap a sheet</Link>}
+        />
+      ) : (
         <div className="list plist">
           {ms.data.map((m) => (
             <Link key={m.id} to={`/people/mentors/${m.id}`} className="li">
@@ -189,7 +217,7 @@ function Signups() {
           <div><div className="title">Bring your lists</div><div className="sub">Drop in a program spreadsheet or a form export. Families we already know are linked, not added twice.</div></div>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <button className="btn dark sm" onClick={() => file.current?.click()} disabled={busy}>{busy ? <span className="spin" /> : <Icon name="upload" />}Import a spreadsheet (CSV)</button>
-            <Link className="btn ghost sm" to="/signup">Open the public sign-up form</Link>
+            {IS_DEMO && <Link className="btn ghost sm" to="/signup">Open the public sign-up form</Link>}
           </div>
           <input ref={file} type="file" accept=".csv,text/csv" className="sr" onChange={(e) => doImport(e.target.files?.[0])} aria-label="CSV file" />
         </div>
@@ -218,7 +246,13 @@ function Signups() {
       <section className="card">
         <div className="head"><div className="title" style={{ fontSize: 19 }}>Sign-ups</div><span className="pill live-pill"><span className="sn-dot sm" />Updates live</span></div>
         {list.error ? <ErrorState error={list.error} onRetry={list.reload} inCard={false} /> : !list.data ? <ListSkeleton /> : list.data.length === 0 ? (
-          <EmptyState text="No sign-ups yet." action={<Link className="btn dark sm" to="/signup">Open the sign-up form</Link>} />
+          <EmptyState
+            title="No sign-ups yet"
+            text={IS_DEMO ? 'No sign-ups yet.' : 'Import a CSV spreadsheet above to bring in your families and kids.'}
+            action={IS_DEMO
+              ? <Link className="btn dark sm" to="/signup">Open the sign-up form</Link>
+              : <button type="button" className="btn dark sm" onClick={() => file.current?.click()}>Choose a CSV file</button>}
+          />
         ) : (
           <div className="list plist">
             {list.data.map((s) => {

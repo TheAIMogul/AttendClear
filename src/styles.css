@@ -409,7 +409,7 @@ body.drawer-open .scrim,body.drawer-open .drawer{display:block}
   .kc .sub{font-size:13px}
   .rhead>div:last-child{width:100%}
   .rhead>div:last-child .btn{flex:1}
-  .rhead>div:last-child .segc{width:100%;justify-content:center}
+  .rhead>div:last-child .segc{max-width:100%;overflow-x:auto;scrollbar-width:none;justify-content:flex-start}
   .trace{border-radius:20px}
 }
 /* ---------- demo banner ---------- */

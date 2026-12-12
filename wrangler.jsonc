@@ -103,7 +103,7 @@
 				"VISION_MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
 				"VISION_FALLBACK_MODEL": "@cf/moondream/moondream3.1-9B-A2B"
 			},
-			"triggers": { "crons": ["0 11 * * *"] }
+			"triggers": { "crons": ["0 * * * *"] }
 		},
 		"production": {
 			"name": "attendclear",
@@ -137,7 +137,7 @@
 				"VISION_MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
 				"VISION_FALLBACK_MODEL": "@cf/moondream/moondream3.1-9B-A2B"
 			},
-			"triggers": { "crons": ["0 11 * * *"] }
+			"triggers": { "crons": ["0 * * * *"] }
 		}
 	}
 }

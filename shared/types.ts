@@ -208,8 +208,10 @@ export interface ImportResult {
 /* ---------------- Report ---------------- */
 export interface Figure { key: string; label: string; value: string; sub: string; evidence_ref: string; spark: number[] }
 export interface Breakdown { label: string; rate: number | null; kids: number; sessions: number; evidence_ref: string; locked?: boolean }
+export interface ReportQuarterOption { key: string; label: string; start: string; end: string }
 export interface ReportResponse {
   quarter: string; label: string; period: { start: string; end: string }; org: string;
+  available_quarters: ReportQuarterOption[];
   generated_from: { sheets: number; signups: number; hours_entries: number };
   traced: { linked: number; total: number };
   kpis: Figure[];

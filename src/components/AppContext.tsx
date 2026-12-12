@@ -7,6 +7,12 @@ import { RippleProvider } from './Ripple'
 
 export const DEMO_TODAY_FALLBACK = '2026-09-23'
 
+function localToday(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+const DEFAULT_TODAY = IS_DEMO ? DEMO_TODAY_FALLBACK : localToday()
+
 export interface AuthState {
   status: 'loading' | 'signed_out' | 'signed_in'
   user: AuthUser | null
@@ -46,7 +52,7 @@ const AppCtx = createContext<Ctx>({
   liveTick: 0,
   pulse: { calls: 0, report: 0 },
   refreshCounts: () => {},
-  today: DEMO_TODAY_FALLBACK,
+  today: DEFAULT_TODAY,
   toast: () => {},
   auth: INITIAL_AUTH,
   refreshAuth: async () => {},
@@ -61,7 +67,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [live, setLive] = useState<LiveSummary | null>(null)
   const [liveTick, setLiveTick] = useState(0)
   const [pulse, setPulse] = useState({ calls: 0, report: 0 })
-  const [today, setToday] = useState(DEMO_TODAY_FALLBACK)
+  const [today, setToday] = useState(DEFAULT_TODAY)
   const [msg, setMsg] = useState<string | null>(null)
   const [note, setNote] = useState<SignupNote | null>(null)
   const noteTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)

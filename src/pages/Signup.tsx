@@ -1,27 +1,43 @@
 import { useState, type FormEvent } from 'react'
 import type { Lang, Program, SignupForm, SignupResult } from '../../shared/types'
 import { api, errMsg } from '../api'
+import { useApp } from '../components/AppContext'
 import { Brand } from '../components/Chrome'
 import { Icon } from '../components/ui'
 import { prob, secs } from '../format'
+import { IS_DEMO } from '../mode'
 
 const EMPTY: SignupForm = {
   guardian_first: '', guardian_last: '', phone: '', email: '', language: 'en',
   kid_first: '', kid_last: '', grade: '', school: '', program: 'mentoring', neighborhood: '',
 }
 
-const T: Record<Lang, Record<string, string>> = {
-  en: { title: 'Sign up for Tidepath', lede: 'Free mentoring, workshops and counseling for middle schoolers in Miami.', you: 'About you', kid: 'About your child', first: 'First name', last: 'Last name', phone: 'Phone', email: 'Email (optional)', lang: 'Language for messages', grade: 'Grade', school: 'School', program: 'Program', hood: 'Neighborhood (optional)', send: 'Sign up' },
-  es: { title: 'Inscríbase en Tidepath', lede: 'Mentoría, talleres y consejería gratis para estudiantes de secundaria en Miami.', you: 'Sobre usted', kid: 'Sobre su hijo o hija', first: 'Nombre', last: 'Apellido', phone: 'Teléfono', email: 'Correo (opcional)', lang: 'Idioma para mensajes', grade: 'Grado', school: 'Escuela', program: 'Programa', hood: 'Barrio (opcional)', send: 'Inscribirse' },
-  ht: { title: 'Enskri nan Tidepath', lede: 'Mantora, atelye ak konsèy gratis pou elèv lekòl mwayen nan Miami.', you: 'Sou ou', kid: 'Sou pitit ou', first: 'Prenon', last: 'Non', phone: 'Telefòn', email: 'Imèl (si ou vle)', lang: 'Lang pou mesaj yo', grade: 'Klas', school: 'Lekòl', program: 'Pwogram', hood: 'Katye (si ou vle)', send: 'Enskri' },
-}
+const makeCopy = (org: string): Record<Lang, Record<string, string>> => ({
+  en: {
+    title: `Sign up for ${org}`,
+    lede: IS_DEMO ? 'Free mentoring, workshops and counseling for middle schoolers in Miami.' : 'Enroll your child in our youth program.',
+    you: 'About you', kid: 'About your child', first: 'First name', last: 'Last name', phone: 'Phone', email: 'Email (optional)', lang: 'Language for messages', grade: 'Grade', school: 'School', program: 'Program', hood: 'Neighborhood (optional)', send: 'Sign up',
+  },
+  es: {
+    title: `Inscríbase en ${org}`,
+    lede: IS_DEMO ? 'Mentoría, talleres y consejería gratis para estudiantes de secundaria en Miami.' : 'Inscriba a su hijo o hija en nuestro programa juvenil.',
+    you: 'Sobre usted', kid: 'Sobre su hijo o hija', first: 'Nombre', last: 'Apellido', phone: 'Teléfono', email: 'Correo (opcional)', lang: 'Idioma para mensajes', grade: 'Grado', school: 'Escuela', program: 'Programa', hood: 'Barrio (opcional)', send: 'Inscribirse',
+  },
+  ht: {
+    title: `Enskri nan ${org}`,
+    lede: IS_DEMO ? 'Mantora, atelye ak konsèy gratis pou elèv lekòl mwayen nan Miami.' : 'Enskri pitit ou nan pwogram jèn nou an.',
+    you: 'Sou ou', kid: 'Sou pitit ou', first: 'Prenon', last: 'Non', phone: 'Telefòn', email: 'Imèl (si ou vle)', lang: 'Lang pou mesaj yo', grade: 'Klas', school: 'Lekòl', program: 'Pwogram', hood: 'Katye (si ou vle)', send: 'Enskri',
+  },
+})
 
 export default function Signup() {
+  const { auth } = useApp()
   const [f, setF] = useState<SignupForm>(EMPTY)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [res, setRes] = useState<SignupResult | null>(null)
-  const t = T[f.language]
+  const orgLabel = IS_DEMO ? 'Tidepath' : (auth.org?.name || 'AttendClear')
+  const t = makeCopy(orgLabel)[f.language]
   const set = <K extends keyof SignupForm>(k: K, v: SignupForm[K]) => setF((p) => ({ ...p, [k]: v }))
 
   const submit = async (e: FormEvent) => {

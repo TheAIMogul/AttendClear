@@ -3,13 +3,15 @@ import type { Candidate, ConfirmRequest, ConfirmResponse, Mark, Program, ReadRes
 import { SAMPLES, VERIFIED_READS } from '../seed/samples';
 import { decide, readSheet, type SheetRead } from './ai';
 import { featuresFor, refreshFollowups, ruleSeverity } from './followups';
-import { type Env, HttpError, addDays, md, nameScore, normalize, nowISO, sha256Hex, time12, toBase64, SITE_SHORT } from './util';
+import { getOrg } from './org';
+import { type Env, HttpError, addDays, isDemo, md, nameScore, normalize, nowISO, sha256Hex, shortSite, time12, toBase64, todayISO } from './util';
 
 type Row = Record<string, any>;
 const SITES = ['Citrus Grove MS', 'West Little River CC', 'Tidepath office'];
 const SITE_KEY: Record<string, string> = { 'Citrus Grove MS': 'CG', 'West Little River CC': 'WLR', 'Tidepath office': 'OFF' };
 
-async function storePhoto(env: Env, orgId: number, bytes: ArrayBuffer, mime: string, photoUrl: string | null, t0: number): Promise<UploadResponse> {
+async function storePhoto(env: Env, orgId: number, bytes: ArrayBuffer, mime: string, photoUrl: string | null, t0: number, staffName?: string): Promise<UploadResponse> {
+  const org = await getOrg(env, orgId);
   const sha = await sha256Hex(bytes);
   const existing = await env.DB.prepare('SELECT id, status, captured_at, photo_url FROM sessions WHERE org_id=? AND photo_sha256=?').bind(orgId, sha).first<Row>();
   if (existing) {
@@ -23,16 +25,17 @@ async function storePhoto(env: Env, orgId: number, bytes: ArrayBuffer, mime: str
     await env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: mime } });
     url = `/api/photos/${key}`;
   }
+  const actor = staffName?.trim() || (isDemo(env) ? env.STAFF_NAME : 'Staff');
   const r = await env.DB.prepare(`INSERT INTO sessions (org_id, program, site, held_at, source, photo_key, photo_url, photo_sha256, status, captured_by, created_at) VALUES (?, 'mentoring', '', ?, 'photo', ?, ?, ?, 'uploaded', ?, ?)`)
-    .bind(orgId, env.DEMO_TODAY, key, url, sha, env.STAFF_NAME, nowISO(env)).run();
+    .bind(orgId, todayISO(env, org.time_zone), key, url, sha, actor, nowISO(env, org.time_zone)).run();
   return { session_id: Number(r.meta.last_row_id), photo_url: url, status: 'reading', upload_ms: Date.now() - t0 };
 }
 
-export async function upload(env: Env, orgId: number, file: File): Promise<UploadResponse> {
+export async function upload(env: Env, orgId: number, file: File, staffName?: string): Promise<UploadResponse> {
   const t0 = Date.now();
   if (!file || !file.size) throw new HttpError(400, 'no_photo', 'Attach a photo of the sheet.');
   if (file.size > 12 * 1024 * 1024) throw new HttpError(413, 'too_big', 'That photo is over 12 MB. Try again with a smaller one.');
-  return storePhoto(env, orgId, await file.arrayBuffer(), file.type || 'image/jpeg', null, t0);
+  return storePhoto(env, orgId, await file.arrayBuffer(), file.type || 'image/jpeg', null, t0, staffName);
 }
 
 export async function captureSample(env: Env, orgId: number, origin: string, key: string): Promise<UploadResponse> {
@@ -60,12 +63,16 @@ function parseDate(s: string, fallback: string): string {
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
   return fallback;
 }
-function parseSite(s: string): { site: string; conf: number } {
-  const n = normalize(s);
-  if (n.includes('citrus')) return { site: 'Citrus Grove MS', conf: 0.95 };
-  if (n.includes('little river') || n.includes('wlr') || n.includes('river')) return { site: 'West Little River CC', conf: 0.93 };
-  if (n.includes('office')) return { site: 'Tidepath office', conf: 0.9 };
-  return { site: SITES[0], conf: 0.3 };
+function parseSite(env: Env, s: string): { site: string; conf: number } {
+  if (isDemo(env)) {
+    const n = normalize(s);
+    if (n.includes('citrus')) return { site: 'Citrus Grove MS', conf: 0.95 };
+    if (n.includes('little river') || n.includes('wlr') || n.includes('river')) return { site: 'West Little River CC', conf: 0.93 };
+    if (n.includes('office')) return { site: 'Tidepath office', conf: 0.9 };
+    return { site: SITES[0], conf: 0.3 };
+  }
+  const trimmed = s.trim();
+  return trimmed ? { site: trimmed, conf: 0.85 } : { site: 'Main site', conf: 0.3 };
 }
 function parseProgram(s: string): Program { const n = normalize(s); return n.includes('work') ? 'workshop' : n.includes('couns') ? 'counseling' : 'mentoring'; }
 
@@ -89,6 +96,8 @@ async function candidatesFor(env: Env, orgId: number, rows: SheetRead['rows'], s
 }
 
 export async function read(env: Env, orgId: number, origin: string, sessionId: number): Promise<ReadResponse> {
+  const org = await getOrg(env, orgId);
+  const today = todayISO(env, org.time_zone);
   const s = await env.DB.prepare('SELECT * FROM sessions WHERE id=? AND org_id=?').bind(sessionId, orgId).first<Row>();
   if (!s) throw new HttpError(404, 'no_session', 'That sheet does not exist.');
   if (s.read_json && s.status !== 'confirmed') { const cached = JSON.parse(s.read_json); if (cached.rows) return cached as ReadResponse; }
@@ -96,7 +105,7 @@ export async function read(env: Env, orgId: number, origin: string, sessionId: n
   const { bytes, mime } = await photoBytes(env, origin, s);
   const tRead = Date.now();
   let readOut: SheetRead, source: ReadResponse['read_source'] = 'live', model = env.VISION_MODEL as string;
-  const verified = VERIFIED_READS[s.photo_sha256];
+  const verified = isDemo(env) ? VERIFIED_READS[s.photo_sha256] : undefined;
   try {
     const r = await readSheet(env, orgId, bytes, mime, verified ? { primaryOnly: true, primaryTimeoutMs: 25000 } : {});
     readOut = r.read; model = r.model;
@@ -125,9 +134,9 @@ export async function read(env: Env, orgId: number, origin: string, sessionId: n
   }
   const readMs = Date.now() - tRead;
   const rows = readOut.rows.filter((r) => r.name_as_written.trim());
-  const { site, conf: siteConf } = parseSite(readOut.header.site);
+  const { site, conf: siteConf } = parseSite(env, readOut.header.site);
   const program = parseProgram(readOut.header.program);
-  const heldAt = parseDate(readOut.header.date, env.DEMO_TODAY);
+  const heldAt = parseDate(readOut.header.date, today);
   const facName = normalize(readOut.header.facilitator).split(' ')[0];
   const mentors = (await env.DB.prepare('SELECT id, full_name FROM mentors WHERE org_id=?').bind(orgId).all()).results as Row[];
   const fac = mentors.find((m) => normalize(m.full_name).split(' ')[0] === facName) ?? null;
@@ -178,8 +187,8 @@ export async function read(env: Env, orgId: number, origin: string, sessionId: n
     if (row.mark !== 'absent' && !openSev.get(f.kid_id)) continue;
     const sessions = [...f.sessions, { date: heldAt, mark: row.mark }];
     let consecutive = 0; for (let i = sessions.length - 1; i >= 0; i--) { if (sessions[i].mark === 'absent') consecutive++; else if (sessions[i].mark === 'present') break; }
-    const misses30 = sessions.filter((x) => x.mark === 'absent' && x.date > addDays(env.DEMO_TODAY, -30)).length;
-    const to = ruleSeverity({ consecutive_misses: consecutive, misses_30d: misses30, last_contact: f.last_contact, sessions }, env.DEMO_TODAY);
+    const misses30 = sessions.filter((x) => x.mark === 'absent' && x.date > addDays(today, -30)).length;
+    const to = ruleSeverity({ consecutive_misses: consecutive, misses_30d: misses30, last_contact: f.last_contact, sessions }, today);
     const from = openSev.get(f.kid_id) ?? null;
     if (to !== (from ?? 'fine')) changes.push({ kid_id: f.kid_id, kid_name: f.name, from, to });
   }
@@ -195,17 +204,19 @@ export async function read(env: Env, orgId: number, origin: string, sessionId: n
   await env.DB.prepare(`UPDATE sessions SET program=?, site=?, held_at=?, facilitator_mentor_id=?, header_confidence=?, read_json=?, read_source=?, status='read' WHERE id=? AND org_id=?`)
     .bind(program, site, heldAt, fac?.id ?? null, resp.header.confidence, JSON.stringify(resp), source, sessionId, orgId).run();
   await env.DB.prepare(`INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, 'read', ?, ?, ?, ?)`)
-    .bind(orgId, `Read ${outRows.length} names from the ${SITE_SHORT[site] ?? site} ${program} sheet`, `${outRows.length} names`, `/snap/${sessionId}`, nowISO(env)).run();
+    .bind(orgId, `Read ${outRows.length} names from the ${shortSite(env, site)} ${program} sheet`, `${outRows.length} names`, `/snap/${sessionId}`, nowISO(env, org.time_zone)).run();
   return resp;
 }
 
-export async function confirm(env: Env, orgId: number, sessionId: number, body: ConfirmRequest): Promise<ConfirmResponse> {
+export async function confirm(env: Env, orgId: number, sessionId: number, body: ConfirmRequest, staffName?: string): Promise<ConfirmResponse> {
   const t0 = Date.now();
+  const org = await getOrg(env, orgId);
   const s = await env.DB.prepare('SELECT * FROM sessions WHERE id=? AND org_id=?').bind(sessionId, orgId).first<Row>();
   if (!s) throw new HttpError(404, 'no_session', 'That sheet does not exist.');
   if (s.status === 'confirmed') throw new HttpError(409, 'already_captured', `This sheet was already captured on ${md(s.captured_at || s.held_at)}.`);
   const read: ReadResponse | null = s.read_json ? JSON.parse(s.read_json) : null;
-  const now = nowISO(env);
+  const now = nowISO(env, org.time_zone);
+  const actor = staffName?.trim() || (isDemo(env) ? env.STAFF_NAME : 'Staff');
   const h = body.header;
   if (!h?.program || !h.site || !h.held_at) throw new HttpError(400, 'header', 'Program, site and date are required.');
   let facId = h.facilitator_mentor_id ?? null;
@@ -215,7 +226,7 @@ export async function confirm(env: Env, orgId: number, sessionId: number, body: 
   }
   const startTime = h.program === 'mentoring' ? (h.site === 'Citrus Grove MS' ? '16:00' : '16:30') : h.program === 'workshop' ? '18:00' : '15:00';
   await env.DB.prepare(`UPDATE sessions SET program=?, site=?, held_at=?, start_time=?, facilitator_mentor_id=?, status='confirmed', captured_at=?, captured_by=? WHERE id=? AND org_id=?`)
-    .bind(h.program, h.site, h.held_at, startTime, facId, now, env.STAFF_NAME, sessionId, orgId).run();
+    .bind(h.program, h.site, h.held_at, startTime, facId, now, actor, sessionId, orgId).run();
   let present = 0, absent = 0, unclear = 0, aliases = 0, newKids = 0;
   const kidIds: number[] = [];
   const stmts: D1PreparedStatement[] = [];
@@ -229,9 +240,11 @@ export async function confirm(env: Env, orgId: number, sessionId: number, body: 
     if (r.action === 'new') {
       const first = r.new_kid?.first_name?.trim() || raw.split(' ')[0] || 'New';
       const last = r.new_kid?.last_name?.trim() || raw.split(' ').slice(1).join(' ') || '';
-      const fam = await env.DB.prepare(`INSERT INTO families (org_id, household_name, primary_contact_name, relationship, language, neighborhood, created_from, created_at) VALUES (?, ?, 'To be added', 'Guardian', 'en', ?, 'sheet', ?)`).bind(orgId, last || first, h.site === 'West Little River CC' ? 'West Little River' : 'Little Havana', now).run();
+      const defaultHood = isDemo(env) ? (h.site === 'West Little River CC' ? 'West Little River' : 'Little Havana') : '';
+      const defaultSchool = isDemo(env) && h.site === 'Citrus Grove MS' ? 'Citrus Grove MS' : '';
+      const fam = await env.DB.prepare(`INSERT INTO families (org_id, household_name, primary_contact_name, relationship, language, neighborhood, created_from, created_at) VALUES (?, ?, 'To be added', 'Guardian', 'en', ?, 'sheet', ?)`).bind(orgId, last || first, defaultHood, now).run();
       const k = await env.DB.prepare(`INSERT INTO kids (org_id, family_id, first_name, last_name, school, grade, program, site, enrolled_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
-        .bind(orgId, fam.meta.last_row_id, first, last, h.site === 'Citrus Grove MS' ? 'Citrus Grove MS' : '', '', h.program, h.site, h.held_at, now).run();
+        .bind(orgId, fam.meta.last_row_id, first, last, defaultSchool, '', h.program, h.site, h.held_at, now).run();
       kidId = Number(k.meta.last_row_id); method = 'new'; newKids++;
       await env.DB.prepare(`INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, 'signup', ?, ?, ?, ?)`).bind(orgId, `New kid from the sheet: ${first} ${last}. Family details to add.`, `${first} ${last}`, `/people/kids/${kidId}`, now).run();
     } else {
@@ -262,9 +275,9 @@ export async function confirm(env: Env, orgId: number, sessionId: number, body: 
       .bind(orgId, facId, sessionId, h.held_at, h.site, h.program, h.program === 'workshop' ? 2.5 : 2.0, now, key, prior?.id ?? null, prior ? 'Reported twice, counted once' : null).run();
     hoursLogged = prior ? 0 : h.program === 'workshop' ? 2.5 : 2.0;
   }
-  const fu = await refreshFollowups(env, orgId, [...new Set(kidIds)]);
+  const fu = await refreshFollowups(env, orgId, [...new Set(kidIds)], { staffName: actor });
   await env.DB.prepare(`INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, 'alias', ?, ?, ?, ?)`)
-    .bind(orgId, `Saved ${present + absent + unclear} lines from ${SITE_SHORT[h.site] ?? h.site}. Learned ${aliases} new spelling${aliases === 1 ? '' : 's'}.`, `${aliases} new spelling${aliases === 1 ? '' : 's'}`, `/report?ev=session:${sessionId}`, now).run();
+    .bind(orgId, `Saved ${present + absent + unclear} lines from ${shortSite(env, h.site)}. Learned ${aliases} new spelling${aliases === 1 ? '' : 's'}.`, `${aliases} new spelling${aliases === 1 ? '' : 's'}`, `/report?ev=session:${sessionId}`, now).run();
   return { session_id: sessionId, attendance_written: present + absent + unclear, present, absent, unclear, aliases_learned: aliases, hours_logged: hoursLogged, new_kids: newKids, followups: { created: fu.created, updated: fu.updated }, ms: Date.now() - t0 };
 }
 

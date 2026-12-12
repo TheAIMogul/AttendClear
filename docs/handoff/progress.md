@@ -92,5 +92,28 @@ Risks or surprises:
 - Cloudflare D1 runs each migration file in a transaction where `PRAGMA foreign_keys=OFF` is a no-op and `DROP TABLE sessions` raises deferred FK errors if `attendance` and `hours` still reference `sessions`. Rebuilding `sessions` together with its two FK child tables (`attendance`, `hours`) in child-first order succeeded cleanly on both populated local D1 and remote staging D1 with `foreign_keys=ON`.
 Next: M3 (real clock in org time zone, remove hard-coded Tidepath/Marisol strings in product mode, arbitrary report periods, and polished empty states with 1440/375 screenshots).
 
+## M3: Real clock, no hard-coded org, any report period, DONE, 2026-12-12
+Commit: v2.0.0-alpha.3 on production (pushed: yes)
+Built:
+- Implemented real org-timezone clock in `worker/lib/util.ts` (`todayISO`, `nowISO`, `localHour`) using `Intl.DateTimeFormat` while preserving frozen `DEMO_TODAY` (`2026-09-23`) in demo mode; added `worker/lib/org.ts` (`getOrg`) to load organization name, slug, time zone, fiscal year start month, and office phone from D1.
+- Switched `staging` and `production` cron triggers in `wrangler.jsonc` to hourly (`0 * * * *`) so `scheduled()` in `worker/index.ts` prunes rate limits and auth tokens once daily at 11:00 UTC and runs `nudgeStale` + `refreshFollowups` for each org at 6:00 am in that org's own time zone.
+- Removed hard-coded Tidepath / Marisol strings and schedules from product mode across `worker/index.ts`, `worker/lib/{views,followups,edits,messaging,sheets,signups,integrations}.ts`, `src/components/{AppContext,Chrome}.tsx`, and `src/pages/{Today,People,Calls,Report,Integrations,Signup}.tsx`: product greeting uses the signed-in user's name and org time zone, CSV filenames use `${org.slug}`, `.ics` calendar uses org metadata and real confirmed sessions, and demo-only `/lab` and `/signup` links are gated behind `IS_DEMO`.
+- Implemented dynamic fiscal quarters and custom date ranges in `worker/lib/periods.ts` (`availableQuarters`, `resolveReportPeriod`, `quarterBounds`) based on each org's `fiscal_year_start_month`. Removed the `FY27Q1`-only guard and hard-coded `2026-07-01..2026-09-30` bounds across `views.ts`, `edits.ts`, and `worker/index.ts`; added dynamic quarter + custom date range pickers to `src/pages/Report.tsx` and `src/api.ts`.
+- Added restrained, plain-English empty states with one clear next step per screen (`Today`, `Calls`, `People` tabs, `Report`, `Integrations`, `EmptyState` in `src/components/ui.tsx`) and fixed mobile 375px horizontal scrolling on `.rhead .segc` in `src/styles.css`.
+Proof:
+- `npm run lint`: 0 errors, 32 pre-existing warnings (0 new warnings across 75 files).
+- `npm run typecheck` (`tsc -b`) and `npx tsc -p test/tsconfig.json --noEmit`: passed cleanly.
+- `npm test` (`vitest run --maxWorkers=2`): 6 test files passed, 19/19 tests passed in 11.33s, including new `test/clock-and-report.test.ts` verifying real org-TZ dates vs demo `2026-09-23`, 9 empty-org endpoints with zero `Tidepath`/`Marisol`/`NaN`, two fiscal quarters (`FY27Q1` and `FY27Q2`), custom date range (`2026-08-01..2026-10-31`), and `400` on invalid range.
+- Screenshots captured at 1440px and 375px wide against local staging product build and visually verified:
+  - `reports/checkpoints/M3/{signin,today,calls,people,report,snap}-{1440,375}.png` (12 screenshots total: all 12 passed automated zero-Tidepath, zero-Marisol, zero-NaN, zero-overflow, and zero-console-error checks).
+- Staging deploy (`npm run deploy:staging`): deployed `attendclear-staging` Version ID `17d61d91-458c-459f-b8d8-e79f00565096` with `staging.attendclear.com` custom domain and hourly `0 * * * *` cron.
+- Live checks: `https://staging.attendclear.com` -> `HTTP/2 302` to Cloudflare Access; `https://demo.attendclear.com` -> `200` untouched; `https://attendclear.com` -> `200` untouched.
+Not done / deferred:
+- Organization settings editor (changing org name, time zone, fiscal year start month, sites, and programs from the UI) is scoped for M4.
+Risks or surprises:
+- Automated 375px viewport verification caught a 24px horizontal overflow and left-clipping on the 5-item Report period picker caused by mobile `.rhead .segc { justify-content: center }`; switching mobile `.rhead .segc` to `max-width: 100%; overflow-x: auto; justify-content: flex-start` resolved it completely.
+Next: M4 (onboarding setup wizard, Settings, programs/sites/schedules, CSV column-matching import with duplicate preview and 24-hour undo, and roster add/edit/exit controls).
+
+
 
 

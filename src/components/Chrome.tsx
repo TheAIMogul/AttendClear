@@ -120,7 +120,7 @@ function CommandPalette({ onClose }: { onClose: () => void }) {
         </div>
         <div className="divider" style={{ margin: '6px 0 8px' }} />
         {err && <div className="notice bad" style={{ margin: 8 }}>{err}</div>}
-        {!dq && <div className="sub" style={{ padding: '6px 12px 12px' }}>Try a messy spelling like "Dariel Rmz" or "Jeanbaptiste".</div>}
+        {!dq && <div className="sub" style={{ padding: '6px 12px 12px' }}>{IS_DEMO ? 'Try a messy spelling like "Dariel Rmz" or "Jeanbaptiste".' : 'Search by name, school, or any spelling.'}</div>}
         {res && !res.length && !busy && <div className="sub" style={{ padding: '6px 12px 12px' }}>Nobody matches "{dq}".</div>}
         {res && res.length > 0 && (
           <ul role="listbox" aria-label="Results">

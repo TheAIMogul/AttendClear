@@ -1,9 +1,11 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import type { Integration } from '../../shared/types'
 import { api, errMsg } from '../api'
 import { useApp } from '../components/AppContext'
 import { EmptyState, ErrorState, Icon, ShimmerCard, useApi, type IconName } from '../components/ui'
 import { fmtWhen } from '../format'
+import { IS_DEMO } from '../mode'
 
 const KIND_ICON: Record<Integration['kind'], IconName> = {
   messaging: 'msg', forms: 'form', spreadsheet: 'sheet', email: 'text', calendar: 'clock', accounting: 'doc', crm: 'people',
@@ -19,7 +21,7 @@ function Card({ it, onDone }: { it: Integration; onDone: () => void }) {
   }
   const connected = it.status === 'connected'
   return (
-    <section className={`card icard${connected ? '' : ''}`}>
+    <section className="card icard">
       <div className="head">
         <span className="ic" style={{ width: 44, height: 44, borderRadius: 14, display: 'grid', placeItems: 'center', background: 'var(--blue-wash)', color: 'var(--blue)' }}><Icon name={KIND_ICON[it.kind] ?? 'plug'} /></span>
         <div style={{ display: 'flex', gap: 6 }}>
@@ -56,12 +58,24 @@ export default function Integrations() {
       <div className="tabs">
         <div>
           <h1>Connected tools</h1>
-          <div className="sub" style={{ fontSize: 17, marginTop: 4 }}>Where AttendClear sends messages and picks up lists. Sandbox tools never reach a real phone or inbox.</div>
+          <div className="sub" style={{ fontSize: 17, marginTop: 4 }}>
+            {IS_DEMO
+              ? 'Where AttendClear sends messages and picks up lists. Sandbox tools never reach a real phone or inbox.'
+              : 'Export attendance trackers, volunteer hours, and schedules for your organization.'}
+          </div>
         </div>
       </div>
       {list.error ? <ErrorState error={list.error} onRetry={list.reload} /> : !list.data ? (
         <div className="igrid">{[0, 1, 2].map((i) => <ShimmerCard key={i} className="card" lines={3} />)}</div>
-      ) : list.data.length === 0 ? <section className="card"><EmptyState text="No tools are set up yet." /></section> : (
+      ) : list.data.length === 0 ? (
+        <section className="card">
+          <EmptyState
+            title="No connected tools yet"
+            text="Start by snapping your first attendance sheet or importing a roster. Exports and calendars are ready as soon as records are saved."
+            action={<Link className="btn dark sm" to="/snap">Snap a sheet</Link>}
+          />
+        </section>
+      ) : (
         <div className="igrid">{list.data.map((it) => <Card key={it.key} it={it} onDone={() => list.reload(true)} />)}</div>
       )}
     </>

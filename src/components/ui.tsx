@@ -116,10 +116,11 @@ export function ErrorState({ error, onRetry, inCard = true }: { error: unknown; 
   return inCard ? <section className="card">{body}</section> : body
 }
 
-export function EmptyState({ text, action }: { text: string; action?: ReactNode }) {
+export function EmptyState({ title, text, action }: { title?: string; text: string; action?: ReactNode }) {
   return (
     <div className="state">
-      <div className="sub" style={{ fontSize: 16, color: 'var(--ink-2)' }}>{text}</div>
+      {title && <div className="title">{title}</div>}
+      <div className="sub" style={{ fontSize: 16, color: 'var(--ink-2)', maxWidth: 460, margin: '0 auto' }}>{text}</div>
       {action}
     </div>
   )

@@ -5,6 +5,7 @@ import { api, errMsg } from '../api'
 import { useApp } from '../components/AppContext'
 import { Avatar, Bolded, ErrorState, Icon, Shimmer, ShimmerCard, SevBadge, Strip, useApi, type IconName } from '../components/ui'
 import { LANG_SHORT, PROGRAM, fmtDay, fmtLong, hrs, pct, pctNum, plural } from '../format'
+import { IS_DEMO } from '../mode'
 
 const FEED_ICON: Record<WeekResponse['feed'][number]['kind'], IconName> = {
   read: 'sheet', merge: 'merge', dedupe: 'copy', draft: 'msg', alias: 'pen', signup: 'form', reply: 'text', send: 'msg',
@@ -47,6 +48,7 @@ function TodaySkeleton() {
 }
 
 export default function Today() {
+  const { auth } = useApp()
   const { data: w, error, loading, reload } = useApi(api.week, [])
   const { snap, busy } = useSnapSample()
   // on a phone the week scrolls sideways: start it on today
@@ -59,12 +61,54 @@ export default function Today() {
   if (loading && !w) return <TodaySkeleton />
   if (error || !w) return <ErrorState error={error} onRetry={reload} />
 
+  const s = w.stats
+  const isFreshEmptyOrg = !IS_DEMO
+    && w.sheets_in === 0
+    && w.sheets_expected === 0
+    && w.call.length === 0
+    && w.watch.length === 0
+    && s.weekly_rates.length === 0
+    && s.mentors === 0
+    && w.feed.length === 0
+
+  if (isFreshEmptyOrg) {
+    return (
+      <>
+        <div className="hello">
+          <div>
+            <div className="eyebrow">{fmtLong(w.today)} · {w.greeting}</div>
+            <h1 style={{ marginTop: 8 }}>
+              {auth.org?.name || 'Your workspace'} is ready.
+              <br />
+              <span style={{ color: 'var(--ink-3)' }}>Start with your first sign-in sheet.</span>
+            </h1>
+          </div>
+        </div>
+
+        <section className="card white" style={{ padding: 32, maxWidth: 680 }}>
+          <div className="title" style={{ fontSize: 22 }}>Capture attendance in seconds</div>
+          <p className="sub" style={{ fontSize: 16, marginTop: 8, lineHeight: 1.5 }}>
+            Take a photo of any paper sign-in sheet. AttendClear reads the names, matches them to your roster, tracks attendance over time, and flags families who start missing sessions.
+          </p>
+          <div style={{ display: 'flex', gap: 12, marginTop: 22, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Link className="btn dark lg" to="/snap"><Icon name="cam" />Snap your first sheet</Link>
+            <Link className="link" to="/people?tab=signups" style={{ fontSize: 15 }}>Or import a roster spreadsheet</Link>
+          </div>
+        </section>
+
+        <div className="pagefoot">
+          <Link className="link" to="/team">Team and invites</Link>
+          <Link className="link" to="/integrations">Connected tools</Link>
+        </div>
+      </>
+    )
+  }
+
   const p = w.plan
   const snapState = p.snap.done ? 'done' : 'now'
   const callsDone = p.calls.total > 0 && p.calls.done >= p.calls.total
   const callsState = callsDone ? 'done' : p.snap.done ? 'now' : ''
-  const waitingToday = w.days.some((d) => d.is_today && d.sessions.some((s) => s.status === 'waiting'))
-  const s = w.stats
+  const waitingToday = w.days.some((d) => d.is_today && d.sessions.some((x) => x.status === 'waiting'))
   const rates = s.weekly_rates
   const maxRate = Math.max(1, ...rates.map((r) => pctNum(r.rate)))
   const delta = s.delta_pts
@@ -100,8 +144,15 @@ export default function Today() {
       <div className="bento">
         <section className="card s8">
           <div className="head">
-            <div><div className="title">This week's sessions</div><div className="sub">{w.sheets_in} of {w.sheets_expected} sheets are in.{waitingToday ? ' One is waiting for you today.' : ''}</div></div>
-            <span className="pill">{fmtDay(w.range.start)} – {fmtDay(w.range.end)}</span>
+            <div>
+              <div className="title">This week's sessions</div>
+              <div className="sub">
+                {w.sheets_expected > 0
+                  ? `${w.sheets_in} of ${w.sheets_expected} sheets are in.${waitingToday ? ' One is waiting for you today.' : ''}`
+                  : `${plural(w.sheets_in, 'sheet')} captured this week.`}
+              </div>
+            </div>
+            <span className="pill">{fmtDay(w.range.start)} to {fmtDay(w.range.end)}</span>
           </div>
           <div className="week" ref={weekRef}>
             {w.days.map((d) => (
@@ -153,7 +204,7 @@ export default function Today() {
           </div>
           <div className="divider" />
           <div className="head"><span className="sub">Families reached this quarter</span><b className="num">{s.reached} of {s.flagged}</b></div>
-          <div className="head" style={{ marginTop: 8 }}><span className="sub">Median days to first call</span><b className="num">{s.median_days_to_contact === null ? '—' : plural(s.median_days_to_contact, 'day')}</b></div>
+          <div className="head" style={{ marginTop: 8 }}><span className="sub">Median days to first call</span><b className="num">{s.median_days_to_contact === null ? 'None yet' : plural(s.median_days_to_contact, 'day')}</b></div>
         </section>
 
         <Link to="/report" className="card s4" style={{ display: 'block' }}>
@@ -217,19 +268,21 @@ export default function Today() {
           </div>
         </Link>
 
-        <Link to="/lab" className="card s12" style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
-          <div className="mark" style={{ width: 52, height: 52, borderRadius: 16, color: '#fff' }}><Icon name="db" style={{ width: 24, height: 24 }} /></div>
-          <div style={{ flex: 1, minWidth: 220 }}>
-            <div className="title" style={{ fontSize: 20 }}>Try it: describe a program and we'll create it</div>
-            <div className="sub">Type one sentence. AttendClear writes the kids, sessions and sheets, saves them, and scores who needs a call.</div>
-          </div>
-          <span className="btn dark sm">Build a dataset</span>
-        </Link>
+        {IS_DEMO && (
+          <Link to="/lab" className="card s12" style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
+            <div className="mark" style={{ width: 52, height: 52, borderRadius: 16, color: '#fff' }}><Icon name="db" style={{ width: 24, height: 24 }} /></div>
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <div className="title" style={{ fontSize: 20 }}>Try it: describe a program and we'll create it</div>
+              <div className="sub">Type one sentence. AttendClear writes the kids, sessions and sheets, saves them, and scores who needs a call.</div>
+            </div>
+            <span className="btn dark sm">Build a dataset</span>
+          </Link>
+        )}
       </div>
 
       <div className="pagefoot">
         <Link className="link" to="/integrations">Connected tools</Link>
-        <Link className="link" to="/signup">Public sign-up form</Link>
+        {IS_DEMO && <Link className="link" to="/signup">Public sign-up form</Link>}
       </div>
       {busy && <span className="sr" role="status">Capturing sheet…</span>}
     </>

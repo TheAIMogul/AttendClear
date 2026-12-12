@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import type { Breakdown, EvidenceResponse, ReportResponse } from '../../shared/types'
 import { api, errMsg } from '../api'
 import { useApp } from '../components/AppContext'
 import { PhotoWithBox } from '../components/Photo'
-import { ErrorState, Icon, Seg, Shimmer, ShimmerCard, useApi, useEscape } from '../components/ui'
+import { EmptyState, ErrorState, Icon, Seg, Shimmer, ShimmerCard, useApi, useEscape } from '../components/ui'
 import { PROGRAM, fmtDay, fmtDow, fmtWhen, hrs, pct, pctNum, plural, prob } from '../format'
-
-const QUARTERS = [{ value: 'FY27Q1', label: 'Q1 FY27' }]
+import { IS_DEMO } from '../mode'
 
 function Spark({ v }: { v: number[] }) {
   if (v.length < 2) return <svg className="spark" viewBox="0 0 200 44" preserveAspectRatio="none" aria-hidden="true"><path d="M0 22 L200 22" stroke="#4D6BFE" strokeWidth="2" fill="none" strokeDasharray="3 6" /></svg>
@@ -18,9 +17,9 @@ function Spark({ v }: { v: number[] }) {
 }
 
 /* ---------------- evidence drawer ---------------- */
-function Evidence({ evRef, onClose }: { evRef: string; onClose: () => void }) {
+function Evidence({ evRef, periodParams, onClose }: { evRef: string; periodParams: { quarter?: string | null; start?: string | null; end?: string | null }; onClose: () => void }) {
   const { today } = useApp()
-  const ev = useApi(() => api.evidence(evRef), [evRef])
+  const ev = useApi(() => api.evidence(evRef, periodParams), [evRef, periodParams.quarter, periodParams.start, periodParams.end])
   const [sess, setSess] = useState<number | null>(null)
   const [rec, setRec] = useState<number | null>(null)
   useEscape(onClose)
@@ -71,7 +70,7 @@ function Evidence({ evRef, onClose }: { evRef: string; onClose: () => void }) {
               <div className="recs" aria-label="Lines on this sheet">
                 {recs.map((r, i) => (
                   <button key={i} type="button" className={r === selRec ? 'on' : undefined} onClick={() => setRec(i)}>
-                    <span className="sub num">{r.row_index ?? '—'}</span>
+                    <span className="sub num">{r.row_index ?? ''}</span>
                     <span style={{ minWidth: 0 }}><b>{r.kid_name ?? 'Not counted'}</b> <span className="raw">{r.raw_text}</span></span>
                     <span className="sub" style={{ fontSize: 13 }}>{r.mark ? (r.mark === 'present' ? 'here' : r.mark === 'absent' ? 'missed' : 'unclear') : ''}</span>
                   </button>
@@ -80,7 +79,7 @@ function Evidence({ evRef, onClose }: { evRef: string; onClose: () => void }) {
             )}
             {selRec && (
               <div className="sub" style={{ marginTop: 12, fontSize: 14 }}>
-                Line {selRec.row_index ?? '—'} counted as <b style={{ color: 'var(--ink)' }}>{selRec.mark === 'present' ? 'here' : selRec.mark === 'absent' ? 'missed' : selRec.mark ?? 'not counted'}</b>
+                Line {selRec.row_index ?? 'item'} counted as <b style={{ color: 'var(--ink)' }}>{selRec.mark === 'present' ? 'here' : selRec.mark === 'absent' ? 'missed' : selRec.mark ?? 'not counted'}</b>
                 {selRec.kid_name ? ` for ${selRec.kid_name}` : ''}.{selRec.probability !== null ? ` Read ${prob(selRec.probability)} sure` : ''}{selRec.confirmed_at ? `, confirmed ${fmtWhen(selRec.confirmed_at, today)}` : ''}.{selRec.note ? ` ${selRec.note}` : ''}
               </div>
             )}
@@ -95,11 +94,17 @@ function Evidence({ evRef, onClose }: { evRef: string; onClose: () => void }) {
 export default function Report() {
   const [sp, setSp] = useSearchParams()
   const { toast } = useApp()
-  const quarter = sp.get('quarter') ?? 'FY27Q1'
+  const quarter = sp.get('quarter')
+  const start = sp.get('start')
+  const end = sp.get('end')
   const ev = sp.get('ev')
-  const r = useApi(() => api.report(quarter), [quarter])
+  const isCustom = !!(start && end)
+  const r = useApi(() => api.report(isCustom ? { start, end } : { quarter }), [quarter, start, end])
   const [by, setBy] = useState<'program' | 'site' | 'language'>('program')
   const [snapBusy, setSnapBusy] = useState(false)
+  const [showCustom, setShowCustom] = useState(isCustom)
+  const [draftStart, setDraftStart] = useState(start || '')
+  const [draftEnd, setDraftEnd] = useState(end || '')
 
   const setParam = useCallback((k: string, v: string | null) => {
     setSp((p) => { const n = new URLSearchParams(p); if (v) n.set(k, v); else n.delete(k); return n }, { replace: k === 'ev' ? false : true })
@@ -107,32 +112,94 @@ export default function Report() {
   const open = (ref: string) => setParam('ev', ref)
   const close = useCallback(() => setParam('ev', null), [setParam])
 
+  const selectQuarter = (qKey: string) => {
+    if (qKey === 'custom') {
+      setShowCustom(true)
+      if (!draftStart && r.data) {
+        setDraftStart(r.data.period.start)
+        setDraftEnd(r.data.period.end)
+      }
+      return
+    }
+    setShowCustom(false)
+    setSp((p) => {
+      const n = new URLSearchParams(p)
+      n.delete('start')
+      n.delete('end')
+      const defaultQ = r.data?.available_quarters?.[0]?.key
+      if (qKey === defaultQ) n.delete('quarter')
+      else n.set('quarter', qKey)
+      return n
+    }, { replace: true })
+  }
+
+  const applyCustom = () => {
+    if (!draftStart || !draftEnd || draftStart > draftEnd) {
+      toast('Choose a valid start and end date.')
+      return
+    }
+    setSp((p) => {
+      const n = new URLSearchParams(p)
+      n.delete('quarter')
+      n.set('start', draftStart)
+      n.set('end', draftEnd)
+      return n
+    }, { replace: true })
+  }
+
   const share = async () => {
-    const url = window.location.origin + `/report?quarter=${quarter}`
+    const qStr = isCustom ? `?start=${start}&end=${end}` : quarter ? `?quarter=${quarter}` : ''
+    const url = window.location.origin + `/report${qStr}`
     try { await navigator.clipboard.writeText(url); toast('Link copied') } catch { toast(url) }
   }
   const snapshot = async () => {
     setSnapBusy(true)
     try {
-      const s = await api.snapshot()
+      const s = await api.snapshot(isCustom ? { start, end } : { quarter })
       r.setData((d: ReportResponse | null) => (d ? { ...d, snapshot: s } : d))
       toast('Snapshot saved')
     } catch (e) { toast(errMsg(e)) } finally { setSnapBusy(false) }
   }
 
+  const quarterOpts = [
+    ...(r.data?.available_quarters?.map((q) => ({ value: q.key, label: q.label.replace(' FY20', ' FY') })) ?? []),
+    { value: 'custom', label: 'Custom' },
+  ]
+  const activeSeg = showCustom || isCustom ? 'custom' : (r.data?.quarter ?? quarter ?? '')
+
   const head = (rep: ReportResponse | null) => (
-    <div className="rhead">
-      <div>
-        <div className="eyebrow">{rep ? `${rep.org} · Program outcomes` : 'Program outcomes'}</div>
-        {rep ? <h1 style={{ marginTop: 8 }}>{rep.label}<br /><span style={{ color: 'var(--ink-3)' }}>{fmtDay(rep.period.start)} to {fmtDay(rep.period.end)}, {rep.period.end.slice(0, 4)}</span></h1>
-          : <><Shimmer h={44} w={260} style={{ marginTop: 10 }} /><Shimmer h={44} w={320} style={{ marginTop: 8 }} /></>}
+    <>
+      <div className="rhead">
+        <div>
+          <div className="eyebrow">{rep ? `${rep.org} · Program outcomes` : 'Program outcomes'}</div>
+          {rep ? (
+            <h1 style={{ marginTop: 8 }}>
+              {rep.quarter === 'custom' ? 'Custom date range' : rep.label}
+              <br />
+              <span style={{ color: 'var(--ink-3)' }}>{fmtDay(rep.period.start)} to {fmtDay(rep.period.end)}, {rep.period.end.slice(0, 4)}</span>
+            </h1>
+          ) : <><Shimmer h={44} w={260} style={{ marginTop: 10 }} /><Shimmer h={44} w={320} style={{ marginTop: 8 }} /></>}
+        </div>
+        <div className="noprint" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', maxWidth: '100%', minWidth: 0 }}>
+          {quarterOpts.length > 1 && <Seg label="Report period" value={activeSeg} onChange={selectQuarter} options={quarterOpts} />}
+          <button className="btn ghost" onClick={share}><Icon name="share" />Share link</button>
+          <button className="btn dark" onClick={() => window.print()}>Download PDF</button>
+        </div>
       </div>
-      <div className="noprint" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-        <Seg label="Quarter" value={quarter} onChange={(q) => setParam('quarter', q === 'FY27Q1' ? null : q)} options={QUARTERS} />
-        <button className="btn ghost" onClick={share}><Icon name="share" />Share link</button>
-        <button className="btn dark" onClick={() => window.print()}>Download PDF</button>
-      </div>
-    </div>
+      {showCustom && (
+        <div className="noprint card white" style={{ padding: 16, marginTop: 14, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <label className="field" style={{ margin: 0, minWidth: 160 }}>
+            Start date
+            <input type="date" value={draftStart} onChange={(e) => setDraftStart(e.target.value)} />
+          </label>
+          <label className="field" style={{ margin: 0, minWidth: 160 }}>
+            End date
+            <input type="date" value={draftEnd} onChange={(e) => setDraftEnd(e.target.value)} />
+          </label>
+          <button type="button" className="btn dark sm" onClick={applyCustom}>Apply dates</button>
+        </div>
+      )}
+    </>
   )
 
   if (r.error) return <>{head(null)}<div style={{ marginTop: 22 }}><ErrorState error={r.error} onRetry={r.reload} /></div></>
@@ -144,6 +211,22 @@ export default function Report() {
     </>
   )
   const d = r.data
+  const isEmptyPeriod = !IS_DEMO && d.kpis[0].value === '0' && d.kpis[2].value === '0' && d.kpis[3].value === '0'
+  if (isEmptyPeriod) {
+    return (
+      <>
+        {head(d)}
+        <section className="card white" style={{ marginTop: 22 }}>
+          <EmptyState
+            title="No attendance recorded in this period yet"
+            text="Snap your first sign-in sheet or pick a different date range above. Every number in your report builds automatically from confirmed sheets."
+            action={<Link className="btn dark sm" to="/snap">Snap a sheet</Link>}
+          />
+        </section>
+      </>
+    )
+  }
+
   const rows: Breakdown[] = d.by[by]
   const fu = d.followups
   const w = (n: number) => `${fu.flagged ? Math.max(28, (n / fu.flagged) * 100) : 100}%`
@@ -225,7 +308,7 @@ export default function Report() {
         </section>
       </div>
 
-      {ev && <Evidence evRef={ev} onClose={close} />}
+      {ev && <Evidence evRef={ev} periodParams={isCustom ? { start, end } : { quarter }} onClose={close} />}
     </>
   )
 }

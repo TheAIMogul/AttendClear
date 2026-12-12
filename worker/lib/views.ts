@@ -1,21 +1,25 @@
-// Read models for every screen, computed live from D1 and strictly scoped by org_id.
+// Read models for every screen, computed live from D1, scoped by org_id, using org time zone and dynamic periods.
 import type {
   BBox, Breakdown, ChannelMessage, EvidenceResponse, FamilyDetail, FamilyListItem, Fact, FollowupItem, KidDetail, KidListItem, Lang, Mark,
   MentorDetail, MentorListItem, ReportResponse, SearchResult, Severity, SignupItem, StripDot, WeekResponse, WeekSession,
 } from '../../shared/types';
 import { SAMPLES } from '../seed/samples';
 import { fmtNext, nextSession, SEV_RANK } from './followups';
-import { type Env, addDays, daysBetween, dow, initials, isDemo, md, normalize, time12, weekRange, LANG_NAME, PROGRAM_LABEL, SITE_SHORT } from './util';
+import { getOrg } from './org';
+import { availableQuarters, currentQuarter, resolveReportPeriod, type ReportPeriod } from './periods';
+import { type Env, addDays, daysBetween, dow, initials, isDemo, localHour, md, normalize, programLabel, shortSite, time12, todayISO, weekRange, LANG_NAME } from './util';
 
 type Row = Record<string, any>;
 const all = async (env: Env, sql: string, ...b: unknown[]) => ((await env.DB.prepare(sql).bind(...b).all()).results as Row[]);
 const one = async (env: Env, sql: string, ...b: unknown[]) => (await env.DB.prepare(sql).bind(...b).first()) as Row | null;
-const Q = { start: '2026-07-01', end: '2026-09-30' };
 const pct = (p: number, a: number) => (p + a ? Math.round((p / (p + a)) * 1000) / 10 : null);
 const parseBox = (s: string | null): BBox | null => { try { return s ? (JSON.parse(s) as BBox) : null; } catch { return null; } };
+const MON_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export type PeriodQuery = { quarter?: string | null; start?: string | null; end?: string | null };
 
 /* ---------------- shared: strips & follow-ups ---------------- */
-async function stripsFor(env: Env, orgId: number, kidIds: number[]): Promise<Map<number, StripDot[]>> {
+async function stripsFor(env: Env, orgId: number, kidIds: number[], period: { start: string; end: string }): Promise<Map<number, StripDot[]>> {
   const out = new Map<number, StripDot[]>();
   if (!kidIds.length) return out;
   const ph = kidIds.map(() => '?').join(',');
@@ -23,7 +27,7 @@ async function stripsFor(env: Env, orgId: number, kidIds: number[]): Promise<Map
     FROM attendance a
     JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id
     JOIN kids k ON k.id=a.kid_id AND k.org_id=a.org_id
-    WHERE a.org_id=? AND a.kid_id IN (${ph}) AND s.held_at BETWEEN ? AND ? AND s.status='confirmed' ORDER BY s.held_at`, orgId, ...kidIds, Q.start, Q.end);
+    WHERE a.org_id=? AND a.kid_id IN (${ph}) AND s.held_at BETWEEN ? AND ? AND s.status='confirmed' ORDER BY s.held_at`, orgId, ...kidIds, period.start, period.end);
   const flags = await all(env, `SELECT kid_id, reason_json FROM followups WHERE org_id=? AND kid_id IN (${ph}) AND status='open' AND severity IN ('call','urgent')`, orgId, ...kidIds);
   const flagged = new Map<number, Set<string>>();
   for (const f of flags) flagged.set(f.kid_id, new Set(JSON.parse(f.reason_json || '{}').missed || []));
@@ -61,6 +65,9 @@ function headline(r: Row, consecutive: number, misses30: number, program: string
 const unitName = (p: string) => (p === 'workshop' ? 'workshops' : 'sessions');
 
 export async function followupItems(env: Env, orgId: number, where: string, ...binds: unknown[]): Promise<FollowupItem[]> {
+  const org = await getOrg(env, orgId);
+  const today = todayISO(env, org.time_zone);
+  const q = currentQuarter(today, org.fiscal_year_start_month);
   const rows = await all(env, `SELECT fu.*, k.first_name, k.last_name, k.preferred_name, k.grade, k.school, k.program, k.site,
       f.household_name, f.primary_contact_name AS guardian, f.relationship, f.phone,
       (SELECT m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id AND m.org_id=x.org_id WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL ORDER BY x.started_at DESC LIMIT 1) AS mentor,
@@ -71,7 +78,7 @@ export async function followupItems(env: Env, orgId: number, where: string, ...b
     JOIN families f ON f.id=fu.family_id AND f.org_id=fu.org_id
     WHERE fu.org_id=? AND (${where})`, orgId, ...binds);
   if (!rows.length) return [];
-  const strips = await stripsFor(env, orgId, rows.map((r) => r.kid_id));
+  const strips = await stripsFor(env, orgId, rows.map((r) => r.kid_id), q);
   const msgs = await messagesFor(env, orgId, rows.map((r) => r.id));
   const items: FollowupItem[] = [];
   for (const r of rows) {
@@ -80,21 +87,21 @@ export async function followupItems(env: Env, orgId: number, where: string, ...b
     const recent = strip.slice(-4).map((d) => ({ date: d.held_at, mark: d.mark }));
     let consecutive = 0;
     for (let i = strip.length - 1; i >= 0; i--) { if (strip[i].mark === 'absent') consecutive++; else if (strip[i].mark === 'present') break; }
-    const misses30 = strip.filter((d) => d.mark === 'absent' && daysBetween(d.held_at, env.DEMO_TODAY) <= 30).length;
+    const misses30 = strip.filter((d) => d.mark === 'absent' && daysBetween(d.held_at, today) <= 30).length;
     const lastPresent = [...strip].reverse().find((d) => d.mark === 'present')?.held_at ?? null;
     const factsRaw = JSON.parse(r.facts_json || '[]');
     const facts: Fact[] = Array.isArray(factsRaw) ? factsRaw : factsRaw.facts || [];
     const highlights: string[] = Array.isArray(factsRaw) ? [] : factsRaw.highlights || [];
     const kidName = `${r.first_name} ${r.last_name}`;
     const weekday = strip.length ? ({ 0: 'Sunday', 1: 'Monday', 2: 'Tuesday', 3: 'Wednesday', 4: 'Thursday', 5: 'Friday', 6: 'Saturday' } as Record<number, string>)[new Date(strip[strip.length - 1].held_at + 'T12:00:00Z').getUTCDay()] : null;
-    const contacted = !!r.sent_at || (!!r.last_contact && daysBetween(String(r.last_contact), env.DEMO_TODAY) <= 14 && String(r.last_contact) >= String(r.created_at).slice(0, 10));
+    const contacted = !!r.sent_at || (!!r.last_contact && daysBetween(String(r.last_contact), today) <= 14 && String(r.last_contact) >= String(r.created_at).slice(0, 10));
     const reasonBits = [
       consecutive >= 2 ? `${consecutive} missed in a row` : misses30 >= 2 ? `${misses30} of the last ${Math.min(strip.length, 4)} missed` : 'missed the last session',
       lastPresent ? `last here ${md(lastPresent)}` : null,
     ].filter(Boolean);
     const msgList = msgs.get(r.id) || [];
-    const draftHighlights = highlights.length ? highlights : [r.first_name, r.mentor?.split(' ')[0], ...(reason.missed || []).map(md), SITE_SHORT[r.site]].filter((h: string | undefined) => !!h && r.draft_text?.includes(h));
-    const next = reason.next ?? fmtNext(await nextSession(env, orgId, r.program, r.site, env.DEMO_TODAY));
+    const draftHighlights = highlights.length ? highlights : [r.first_name, r.mentor?.split(' ')[0], ...(reason.missed || []).map(md), shortSite(env, r.site)].filter((h: string | undefined) => !!h && r.draft_text?.includes(h));
+    const next = reason.next ?? fmtNext(await nextSession(env, orgId, r.program, r.site, today));
     items.push({
       id: r.id, kid_id: r.kid_id, kid_name: kidName, kid_initials: initials(kidName), kid_grade: r.grade, kid_school: r.school,
       family_id: r.family_id, household_name: r.household_name, guardian_name: r.guardian, guardian_relationship: r.relationship || 'Mom', guardian_phone: r.phone,
@@ -112,11 +119,11 @@ export async function followupItems(env: Env, orgId: number, where: string, ...b
   return items;
 }
 
-/* ---------------- quarter stats used by Today and Report ---------------- */
-async function quarterStats(env: Env, orgId: number) {
+/* ---------------- period stats used by Today and Report ---------------- */
+async function quarterStats(env: Env, orgId: number, period: ReportPeriod) {
   const rateRows = await all(env, `SELECT s.held_at, s.program, s.site, SUM(a.mark='present') p, SUM(a.mark='absent') ab, SUM(a.mark='unclear') u
     FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id
-    WHERE a.org_id=? AND s.held_at BETWEEN ? AND ? AND s.status='confirmed' AND a.kid_id IS NOT NULL GROUP BY s.id`, orgId, Q.start, Q.end);
+    WHERE a.org_id=? AND s.held_at BETWEEN ? AND ? AND s.status='confirmed' AND a.kid_id IS NOT NULL GROUP BY s.id`, orgId, period.start, period.end);
   const weeks = new Map<string, { p: number; a: number }>();
   for (const r of rateRows) { const w = weekRange(r.held_at).start; const x = weeks.get(w) || { p: 0, a: 0 }; x.p += r.p; x.a += r.ab; weeks.set(w, x); }
   const weekly = [...weeks.entries()].sort().map(([w, x]) => ({ week: w, rate: pct(x.p, x.a) ?? 0 }));
@@ -124,10 +131,10 @@ async function quarterStats(env: Env, orgId: number) {
   return { rateRows, weekly, quarterRate: pct(P, A) ?? 0, P, A, U };
 }
 
-async function followupStats(env: Env, orgId: number) {
+async function followupStats(env: Env, orgId: number, period: ReportPeriod) {
   const fus = await all(env, `SELECT fu.id, fu.kid_id, fu.first_miss_at, fu.created_at, fu.status, fu.sent_at, fu.replied_at,
       (SELECT MIN(happened_at) FROM contacts c WHERE c.org_id=fu.org_id AND c.followup_id=fu.id) AS contact_at
-    FROM followups fu WHERE fu.org_id=? AND fu.severity IN ('call','urgent') AND fu.created_at BETWEEN ? AND ?`, orgId, Q.start, Q.end + 'T23:59');
+    FROM followups fu WHERE fu.org_id=? AND fu.severity IN ('call','urgent') AND fu.created_at BETWEEN ? AND ?`, orgId, period.start, period.end + 'T23:59:59');
   const reached = fus.filter((f) => f.contact_at || f.replied_at || f.status === 'replied' || f.status === 'closed');
   const days = reached.map((f) => daysBetween(f.first_miss_at || f.created_at, (f.contact_at || f.replied_at || f.sent_at || f.created_at))).filter((d) => d >= 0).sort((a, b) => a - b);
   const median = days.length ? days[Math.floor(days.length / 2)] : null;
@@ -140,15 +147,17 @@ async function followupStats(env: Env, orgId: number) {
   return { flagged: fus.length, reached: reached.length, back, median };
 }
 
-async function hoursStats(env: Env, orgId: number) {
+async function hoursStats(env: Env, orgId: number, period: ReportPeriod) {
   const rows = await all(env, `SELECT h.mentor_id, m.full_name, SUM(CASE WHEN h.superseded_by IS NULL THEN h.hours ELSE 0 END) hrs, SUM(h.superseded_by IS NOT NULL) dupes, COUNT(*) n
-    FROM hours h JOIN mentors m ON m.id=h.mentor_id AND m.org_id=h.org_id WHERE h.org_id=? AND h.held_on BETWEEN ? AND ? GROUP BY h.mentor_id ORDER BY hrs DESC`, orgId, Q.start, Q.end);
+    FROM hours h JOIN mentors m ON m.id=h.mentor_id AND m.org_id=h.org_id WHERE h.org_id=? AND h.held_on BETWEEN ? AND ? GROUP BY h.mentor_id ORDER BY hrs DESC`, orgId, period.start, period.end);
   return { total: Math.round(rows.reduce((s, r) => s + r.hrs, 0) * 10) / 10, dupes: rows.reduce((s, r) => s + r.dupes, 0), entries: rows.reduce((s, r) => s + r.n, 0), mentors: rows.filter((r) => r.hrs > 0).length, rows };
 }
 
 /* ---------------- Today ---------------- */
-export async function week(env: Env, orgId: number): Promise<WeekResponse> {
-  const today = env.DEMO_TODAY;
+export async function week(env: Env, orgId: number, staffName?: string): Promise<WeekResponse> {
+  const org = await getOrg(env, orgId);
+  const today = todayISO(env, org.time_zone);
+  const q = currentQuarter(today, org.fiscal_year_start_month);
   const range = weekRange(today);
   const sessions = await all(env, `SELECT s.*, (SELECT COUNT(*) FROM attendance a WHERE a.org_id=s.org_id AND a.session_id=s.id AND a.kid_id IS NOT NULL) kids FROM sessions s WHERE s.org_id=? AND s.held_at BETWEEN ? AND ? AND s.status='confirmed' ORDER BY s.held_at, s.start_time`, orgId, range.start, range.end);
   const expected: { date: string; program: string; site: string; time: string }[] = isDemo(env)
@@ -165,14 +174,14 @@ export async function week(env: Env, orgId: number): Promise<WeekResponse> {
     const date = addDays(range.start, i);
     const list: WeekSession[] = [];
     for (const s of sessions.filter((x) => x.held_at === date)) {
-      list.push({ program: s.program, site: SITE_SHORT[s.site] ?? s.site, time: time12(s.start_time), status: 'captured', kids: s.kids, session_id: s.id, sample_key: null });
+      list.push({ program: s.program, site: shortSite(env, s.site), time: time12(s.start_time), status: 'captured', kids: s.kids, session_id: s.id, sample_key: null });
     }
     for (const e of expected.filter((x) => x.date === date)) {
       if (sessions.some((s) => s.held_at === date && s.program === e.program && s.site === e.site)) continue;
       const sample = SAMPLES.find((x) => x.held_at === date && x.site === e.site && x.program === e.program && !x.session_id);
       const status = date <= today ? 'waiting' : 'upcoming';
-      list.push({ program: e.program as WeekSession['program'], site: SITE_SHORT[e.site] ?? e.site, time: time12(e.time), status, kids: null, session_id: null, sample_key: sample?.key ?? null });
-      if (status === 'waiting' && !snapPending) snapPending = { label: date === today ? "Snap today's sheet" : `Snap ${dow(date)}'s sheet`, detail: `${SITE_SHORT[e.site]} ${e.program} · ${time12(e.time)}`, sample_key: sample?.key ?? null };
+      list.push({ program: e.program as WeekSession['program'], site: shortSite(env, e.site), time: time12(e.time), status, kids: null, session_id: null, sample_key: sample?.key ?? null });
+      if (status === 'waiting' && !snapPending) snapPending = { label: date === today ? "Snap today's sheet" : `Snap ${dow(date)}'s sheet`, detail: `${shortSite(env, e.site)} ${e.program} · ${time12(e.time)}`, sample_key: sample?.key ?? null };
     }
     for (const s of list) { if (s.status !== 'upcoming') sheetsExpected++; if (s.status === 'captured') sheetsIn++; }
     days.push({ date, dow: date === today ? 'Today' : dow(date), day: Number(date.slice(8)), is_today: date === today, sessions: list });
@@ -181,14 +190,14 @@ export async function week(env: Env, orgId: number): Promise<WeekResponse> {
   const call = open.filter((f) => SEV_RANK[f.severity] >= 2);
   const watch = open.filter((f) => f.severity === 'watch');
   const doneThisWeek = (await one(env, `SELECT COUNT(*) n FROM followups WHERE org_id=? AND severity IN ('call','urgent') AND (sent_at >= ? OR closed_at >= ?) AND status IN ('sent','replied','closed')`, orgId, range.start, range.start))?.n ?? 0;
-  const { weekly, quarterRate } = await quarterStats(env, orgId);
+  const { weekly, quarterRate } = await quarterStats(env, orgId, q);
   const thisWeek = weekly.find((w) => w.week === range.start)?.rate ?? null;
   const prevWeek = weekly.filter((w) => w.week < range.start).slice(-1)[0]?.rate ?? null;
-  const fs = await followupStats(env, orgId);
-  const hs = await hoursStats(env, orgId);
+  const fs = await followupStats(env, orgId, q);
+  const hs = await hoursStats(env, orgId, q);
   const feed = (await all(env, `SELECT * FROM activity WHERE org_id=? ORDER BY at DESC, id DESC LIMIT 4`, orgId)).map((a) => ({ kind: a.kind, text: a.text, bold: a.bold || '', when: a.at.slice(0, 10) === today ? 'Today' : a.at.slice(0, 10) >= range.start ? dow(a.at) : md(a.at), link: a.link }));
-  const sheetsCaptured = (await one(env, `SELECT COUNT(*) n FROM sessions WHERE org_id=? AND program!='counseling' AND status='confirmed' AND held_at BETWEEN ? AND ?`, orgId, Q.start, Q.end))?.n ?? 0;
-  const linkedSignups = (await one(env, `SELECT COUNT(*) n FROM signups WHERE org_id=? AND status='linked' AND received_at >= ?`, orgId, Q.start))?.n ?? 0;
+  const sheetsCaptured = (await one(env, `SELECT COUNT(*) n FROM sessions WHERE org_id=? AND program!='counseling' AND status='confirmed' AND held_at BETWEEN ? AND ?`, orgId, q.start, q.end))?.n ?? 0;
+  const linkedSignups = (await one(env, `SELECT COUNT(*) n FROM signups WHERE org_id=? AND status='linked' AND received_at >= ?`, orgId, q.start))?.n ?? 0;
   const review = (await one(env, `SELECT COUNT(*) n FROM signups WHERE org_id=? AND status='review'`, orgId))?.n ?? 0;
   const schoolChange = await one(env, `SELECT h.*, k.first_name FROM kid_status_history h JOIN kids k ON k.id=h.kid_id AND k.org_id=h.org_id WHERE h.org_id=? ORDER BY h.changed_at DESC LIMIT 1`, orgId);
   const unmatched = await one(env, `SELECT a.raw_text, s.held_at, s.id sid FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND a.kid_id IS NULL AND a.match_method='skipped' ORDER BY s.held_at DESC LIMIT 1`, orgId);
@@ -197,16 +206,18 @@ export async function week(env: Env, orgId: number): Promise<WeekResponse> {
   if (review) checks.push({ kind: 'signups', title: `${review} new sign-up${review > 1 ? 's' : ''}`, detail: 'Might be kids we already know', link: '/people?tab=signups' });
   if (schoolChange) checks.push({ kind: 'school_change', title: `${schoolChange.first_name} changed schools`, detail: `${schoolChange.to_school} since ${md(schoolChange.changed_at)}`, link: `/people/kids/${schoolChange.kid_id}` });
   if (unmatched) checks.push({ kind: 'unmatched', title: `${unmatchedN} name${unmatchedN > 1 ? 's' : ''} nobody matched`, detail: `"${unmatched.raw_text}" on the ${md(unmatched.held_at)} sheet`, link: `/report?ev=data_quality:unresolved` });
-  const greetingHour = Number(new Date().toLocaleTimeString('en-GB', { hour: '2-digit', hour12: false, timeZone: 'America/New_York' }));
+  const greetingHour = localHour(org.time_zone);
+  const greetBase = `Good ${greetingHour < 12 ? 'morning' : greetingHour < 18 ? 'afternoon' : 'evening'}`;
+  const greetWho = staffName?.trim() || (isDemo(env) ? env.STAFF_NAME : '');
   return {
     today, now: new Date().toISOString(),
-    greeting: `Good ${greetingHour < 12 ? 'morning' : greetingHour < 18 ? 'afternoon' : 'evening'}, ${env.STAFF_NAME}`,
+    greeting: greetWho ? `${greetBase}, ${greetWho}` : greetBase,
     range,
     headline: { count: call.length, text: call.length ? `${call.length} ${call.length === 1 ? 'family needs' : 'families need'} a call.` : "Everybody's accounted for this week.", sub: call.length ? 'Everything else is on track.' : `${md(range.start)} to ${md(range.end)}` },
     plan: {
-      snap: snapPending ? { done: false, ...snapPending } : { done: true, label: 'Sheets are in', detail: `${sheetsIn} of ${sheetsExpected} captured this week`, sample_key: null },
+      snap: snapPending ? { done: false, ...snapPending } : { done: true, label: sheetsIn > 0 ? 'Sheets are in' : 'Ready to snap a sheet', detail: sheetsExpected > 0 ? `${sheetsIn} of ${sheetsExpected} captured this week` : 'Snap a photo of any sign-in sheet to record attendance', sample_key: null },
       calls: { done: doneThisWeek, total: doneThisWeek + call.length },
-      report: { ready: true, due: 'Oct 15' },
+      report: { ready: true, due: md(addDays(q.end, 15)) },
     },
     days, sheets_in: sheetsIn, sheets_expected: sheetsExpected, call, watch,
     stats: {
@@ -223,6 +234,8 @@ export async function week(env: Env, orgId: number): Promise<WeekResponse> {
 
 /* ---------------- People ---------------- */
 export async function kidList(env: Env, orgId: number, q: { q?: string; program?: string; site?: string; flag?: string }): Promise<KidListItem[]> {
+  const org = await getOrg(env, orgId);
+  const period = currentQuarter(todayISO(env, org.time_zone), org.fiscal_year_start_month);
   let rows = await all(env, `SELECT k.*, f.household_name, f.language,
       (SELECT m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id AND m.org_id=x.org_id WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL LIMIT 1) mentor,
       (SELECT severity FROM followups fu WHERE fu.org_id=k.org_id AND fu.kid_id=k.id AND fu.status='open' ORDER BY created_at DESC LIMIT 1) severity
@@ -247,7 +260,7 @@ export async function kidList(env: Env, orgId: number, q: { q?: string; program?
   if (q.program) rows = rows.filter((r) => r.program === q.program);
   if (q.site) rows = rows.filter((r) => normalize(r.site).includes(normalize(q.site!)));
   if (q.flag === 'call') rows = rows.filter((r) => r.severity === 'call' || r.severity === 'urgent');
-  const strips = await stripsFor(env, orgId, rows.map((r) => r.id));
+  const strips = await stripsFor(env, orgId, rows.map((r) => r.id), period);
   return rows.map((r) => {
     const s = strips.get(r.id) || [];
     const p = s.filter((d) => d.mark === 'present').length, a = s.filter((d) => d.mark === 'absent').length;
@@ -257,6 +270,8 @@ export async function kidList(env: Env, orgId: number, q: { q?: string; program?
 }
 
 export async function kidDetail(env: Env, orgId: number, id: number): Promise<KidDetail | null> {
+  const org = await getOrg(env, orgId);
+  const period = currentQuarter(todayISO(env, org.time_zone), org.fiscal_year_start_month);
   const list = (await kidList(env, orgId, {})).find((k) => k.id === id);
   const k = await one(env, `SELECT k.*, f.*, k.id kid_id, f.id fam_id FROM kids k JOIN families f ON f.id=k.family_id AND f.org_id=k.org_id WHERE k.id=? AND k.org_id=?`, id, orgId);
   if (!k || !list) return null;
@@ -270,7 +285,12 @@ export async function kidDetail(env: Env, orgId: number, id: number): Promise<Ki
   for (const s of sess) { const n = normalize(s.raw_text || ''); const al = aliasMap.get(n); if (al && !al.dates.includes(md(s.held_at))) al.dates.push(md(s.held_at)); }
   const name = `${k.first_name} ${k.last_name}`;
   const months: KidDetail['calendar'] = [];
-  for (const m of ['07', '08', '09']) months.push({ month: ['Jul', 'Aug', 'Sep'][Number(m) - 7], cells: list.strip.filter((d) => d.held_at.slice(5, 7) === m).map((d) => ({ attendance_id: d.attendance_id, session_id: d.session_id, held_at: d.held_at, mark: d.mark, flagged: d.flagged })) });
+  const startMonth = Number(period.start.slice(5, 7));
+  for (let i = 0; i < 3; i++) {
+    const mIdx = (startMonth - 1 + i) % 12;
+    const mm = String(mIdx + 1).padStart(2, '0');
+    months.push({ month: MON_SHORT[mIdx], cells: list.strip.filter((d) => d.held_at.slice(5, 7) === mm).map((d) => ({ attendance_id: d.attendance_id, session_id: d.session_id, held_at: d.held_at, mark: d.mark, flagged: d.flagged })) });
+  }
   const history: KidDetail['history'] = [];
   for (const f of await all(env, `SELECT * FROM followups WHERE org_id=? AND kid_id=? ORDER BY created_at DESC`, orgId, id)) {
     const missed = (JSON.parse(f.reason_json || '{}').missed || []) as string[];
@@ -323,7 +343,7 @@ export async function familyDetail(env: Env, orgId: number, id: number): Promise
     let label = '', photo: string | null = null;
     const [kind, ref] = String(a.source_ref || '').split(':');
     if (a.source === 'form') { const s = await one(env, `SELECT received_at, source FROM signups WHERE id=? AND org_id=?`, Number(ref), orgId); label = s?.source && s.source !== 'webform' ? `Sign-up (${s.source})` : 'Sign-up form'; }
-    if (a.source === 'sheet') { const s = await one(env, `SELECT held_at, program, photo_url FROM sessions WHERE id=? AND org_id=?`, Number(ref), orgId); label = `${s?.program === 'workshop' ? 'Workshop' : PROGRAM_LABEL[s?.program] ?? 'Attendance'} sheet · parent helper`; photo = s?.photo_url ?? null; }
+    if (a.source === 'sheet') { const s = await one(env, `SELECT held_at, program, photo_url FROM sessions WHERE id=? AND org_id=?`, Number(ref), orgId); label = `${s?.program === 'workshop' ? 'Workshop' : programLabel(s?.program ?? 'Attendance')} sheet · parent helper`; photo = s?.photo_url ?? null; }
     if (a.source === 'text') { const h = await one(env, `SELECT h.reported_at, m.full_name FROM hours h JOIN mentors m ON m.id=h.mentor_id AND m.org_id=h.org_id WHERE h.id=? AND h.org_id=?`, Number(ref), orgId); label = `Hours text from ${h?.full_name?.split(' ')[0] ?? 'a mentor'}`; }
     void kind;
     sources.push({ kind: a.source, label, date: a.first_seen_at, raw_text: a.raw_text, probability: a.probability, first: false, photo_url: photo, bbox: null });
@@ -349,11 +369,13 @@ export async function familyDetail(env: Env, orgId: number, id: number): Promise
 }
 
 export async function mentorList(env: Env, orgId: number): Promise<MentorListItem[]> {
+  const org = await getOrg(env, orgId);
+  const period = currentQuarter(todayISO(env, org.time_zone), org.fiscal_year_start_month);
   const ms = await all(env, `SELECT m.*,
       (SELECT SUM(hours) FROM hours h WHERE h.org_id=m.org_id AND h.mentor_id=m.id AND h.superseded_by IS NULL AND h.held_on BETWEEN ? AND ?) hrs,
       (SELECT COUNT(DISTINCT session_id) FROM hours h WHERE h.org_id=m.org_id AND h.mentor_id=m.id AND h.session_id IS NOT NULL) sess,
       (SELECT COUNT(*) FROM hours h WHERE h.org_id=m.org_id AND h.mentor_id=m.id AND h.superseded_by IS NOT NULL) dupes
-    FROM mentors m WHERE m.org_id=? ORDER BY hrs DESC`, Q.start, Q.end, orgId);
+    FROM mentors m WHERE m.org_id=? ORDER BY hrs DESC`, period.start, period.end, orgId);
   const kids = await all(env, `SELECT x.mentor_id, k.id, k.first_name, k.last_name FROM matches x JOIN kids k ON k.id=x.kid_id AND k.org_id=x.org_id WHERE x.org_id=? AND x.ended_at IS NULL`, orgId);
   return ms.map((m) => ({ id: m.id, name: m.full_name, initials: initials(m.full_name), phone: m.phone, kids: kids.filter((k) => k.mentor_id === m.id).map((k) => ({ id: k.id, name: `${k.first_name} ${k.last_name}` })), hours: Math.round((m.hrs || 0) * 10) / 10, sessions: m.sess, dupes: m.dupes }));
 }
@@ -362,7 +384,7 @@ export async function mentorDetail(env: Env, orgId: number, id: number): Promise
   const base = (await mentorList(env, orgId)).find((m) => m.id === id);
   if (!base) return null;
   const rows = await all(env, `SELECT * FROM hours WHERE org_id=? AND mentor_id=? ORDER BY held_on DESC, reported_at`, orgId, id);
-  return { ...base, entries: rows.map((h) => ({ id: h.id, date: h.held_on, site: h.site ? SITE_SHORT[h.site] ?? h.site : 'Event', program: h.program, hours: h.hours, source: h.source, raw_text: h.raw_text, status: h.superseded_by ? 'duplicate' : 'counted', note: h.superseded_by ? 'Reported twice, counted once' : h.note })) };
+  return { ...base, entries: rows.map((h) => ({ id: h.id, date: h.held_on, site: h.site ? shortSite(env, h.site) : 'Event', program: h.program, hours: h.hours, source: h.source, raw_text: h.raw_text, status: h.superseded_by ? 'duplicate' : 'counted', note: h.superseded_by ? 'Reported twice, counted once' : h.note })) };
 }
 
 export async function signupList(env: Env, orgId: number): Promise<SignupItem[]> {
@@ -378,60 +400,65 @@ export async function signupList(env: Env, orgId: number): Promise<SignupItem[]>
 }
 
 /* ---------------- Report ---------------- */
-export async function report(env: Env, orgId: number): Promise<ReportResponse> {
-  const orgRow = await one(env, `SELECT name FROM organizations WHERE id=?`, orgId);
-  const { rateRows, weekly, quarterRate, U } = await quarterStats(env, orgId);
+export async function report(env: Env, orgId: number, query: PeriodQuery = {}): Promise<ReportResponse> {
+  const org = await getOrg(env, orgId);
+  const today = todayISO(env, org.time_zone);
+  const period = resolveReportPeriod(env, org, query);
+  const quarters = availableQuarters(today, org.fiscal_year_start_month, 4);
+  const { rateRows, weekly, quarterRate, U } = await quarterStats(env, orgId, period);
   const served = await all(env, `SELECT DISTINCT a.kid_id, k.program, k.site, k.family_id, f.language
     FROM attendance a
     JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id
     JOIN kids k ON k.id=a.kid_id AND k.org_id=a.org_id
     JOIN families f ON f.id=k.family_id AND f.org_id=k.org_id
-    WHERE a.org_id=? AND a.mark='present' AND s.held_at BETWEEN ? AND ? AND s.status='confirmed'`, orgId, Q.start, Q.end);
+    WHERE a.org_id=? AND a.mark='present' AND s.held_at BETWEEN ? AND ? AND s.status='confirmed'`, orgId, period.start, period.end);
   const servedBySession = await all(env, `SELECT DISTINCT a.kid_id, s.program, s.site
     FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id
-    WHERE a.org_id=? AND a.mark='present' AND s.held_at BETWEEN ? AND ? AND s.status='confirmed'`, orgId, Q.start, Q.end);
+    WHERE a.org_id=? AND a.mark='present' AND s.held_at BETWEEN ? AND ? AND s.status='confirmed'`, orgId, period.start, period.end);
   const kidsServed = new Set(served.map((r) => r.kid_id)).size;
   const families = new Set(served.map((r) => r.family_id)).size;
-  const sess = await all(env, `SELECT program, site, COUNT(*) n FROM sessions WHERE org_id=? AND held_at BETWEEN ? AND ? AND status='confirmed' GROUP BY program, site`, orgId, Q.start, Q.end);
+  const sess = await all(env, `SELECT program, site, COUNT(*) n FROM sessions WHERE org_id=? AND held_at BETWEEN ? AND ? AND status='confirmed' GROUP BY program, site`, orgId, period.start, period.end);
   const totalSessions = sess.reduce((s, r) => s + r.n, 0);
   const places = new Set(sess.map((r) => r.site)).size;
-  const hs = await hoursStats(env, orgId);
-  const fs = await followupStats(env, orgId);
-  const matchesActive = (await one(env, `SELECT COUNT(*) n FROM matches WHERE org_id=? AND started_at <= ? AND (ended_at IS NULL OR ended_at > ?)`, orgId, Q.end, Q.end))?.n ?? 0;
-  const matchesNew = (await one(env, `SELECT COUNT(*) n FROM matches WHERE org_id=? AND started_at BETWEEN ? AND ?`, orgId, Q.start, Q.end))?.n ?? 0;
+  const hs = await hoursStats(env, orgId, period);
+  const fs = await followupStats(env, orgId, period);
+  const matchesActive = (await one(env, `SELECT COUNT(*) n FROM matches WHERE org_id=? AND started_at <= ? AND (ended_at IS NULL OR ended_at > ?)`, orgId, period.end, period.end))?.n ?? 0;
+  const matchesNew = (await one(env, `SELECT COUNT(*) n FROM matches WHERE org_id=? AND started_at BETWEEN ? AND ?`, orgId, period.start, period.end))?.n ?? 0;
   const activeMentors = (await one(env, `SELECT COUNT(DISTINCT mentor_id) n FROM matches WHERE org_id=? AND ended_at IS NULL`, orgId))?.n ?? 0;
-  const sheets = (await one(env, `SELECT COUNT(*) n FROM sessions WHERE org_id=? AND program!='counseling' AND status='confirmed' AND held_at BETWEEN ? AND ?`, orgId, Q.start, Q.end))?.n ?? 0;
-  const rowsRead = (await one(env, `SELECT COUNT(*) n FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND s.program!='counseling' AND s.status='confirmed' AND s.held_at BETWEEN ? AND ?`, orgId, Q.start, Q.end))?.n ?? 0;
-  const rowsConfirmed = (await one(env, `SELECT COUNT(*) n FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND s.program!='counseling' AND a.confirmed_at IS NOT NULL AND a.kid_id IS NOT NULL AND s.held_at BETWEEN ? AND ?`, orgId, Q.start, Q.end))?.n ?? 0;
-  const linked = (await one(env, `SELECT COUNT(*) n FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND s.program!='counseling' AND s.photo_url IS NOT NULL AND s.held_at BETWEEN ? AND ?`, orgId, Q.start, Q.end))?.n ?? 0;
-  const aliasesLearned = (await one(env, `SELECT COUNT(*) n FROM aliases WHERE org_id=? AND source IN ('sheet','form','text') AND first_seen_at BETWEEN ? AND ?`, orgId, Q.start, Q.end + 'T23:59'))?.n ?? 0;
-  const unresolved = (await one(env, `SELECT COUNT(*) n FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND a.kid_id IS NULL AND s.held_at BETWEEN ? AND ?`, orgId, Q.start, Q.end))?.n ?? 0;
-  const signups = (await one(env, `SELECT COUNT(*) n FROM signups WHERE org_id=? AND received_at >= ?`, orgId, '2026-06-01'))?.n ?? 0;
-  const snap = await one(env, `SELECT id, built_at FROM report_snapshots WHERE org_id=? AND quarter_label='FY27Q1' ORDER BY built_at DESC LIMIT 1`, orgId);
+  const sheets = (await one(env, `SELECT COUNT(*) n FROM sessions WHERE org_id=? AND program!='counseling' AND status='confirmed' AND held_at BETWEEN ? AND ?`, orgId, period.start, period.end))?.n ?? 0;
+  const rowsRead = (await one(env, `SELECT COUNT(*) n FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND s.program!='counseling' AND s.status='confirmed' AND s.held_at BETWEEN ? AND ?`, orgId, period.start, period.end))?.n ?? 0;
+  const rowsConfirmed = (await one(env, `SELECT COUNT(*) n FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND s.program!='counseling' AND a.confirmed_at IS NOT NULL AND a.kid_id IS NOT NULL AND s.held_at BETWEEN ? AND ?`, orgId, period.start, period.end))?.n ?? 0;
+  const linked = (await one(env, `SELECT COUNT(*) n FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND s.program!='counseling' AND s.photo_url IS NOT NULL AND s.held_at BETWEEN ? AND ?`, orgId, period.start, period.end))?.n ?? 0;
+  const aliasesLearned = (await one(env, `SELECT COUNT(*) n FROM aliases WHERE org_id=? AND source IN ('sheet','form','text') AND first_seen_at BETWEEN ? AND ?`, orgId, period.start, period.end + 'T23:59:59'))?.n ?? 0;
+  const unresolved = (await one(env, `SELECT COUNT(*) n FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND a.kid_id IS NULL AND s.held_at BETWEEN ? AND ?`, orgId, period.start, period.end))?.n ?? 0;
+  const signupsSince = addDays(period.start, -30);
+  const signups = (await one(env, `SELECT COUNT(*) n FROM signups WHERE org_id=? AND received_at BETWEEN ? AND ?`, orgId, signupsSince, period.end + 'T23:59:59'))?.n ?? 0;
+  const snap = await one(env, `SELECT id, built_at FROM report_snapshots WHERE org_id=? AND quarter_label=? AND period_start=? AND period_end=? ORDER BY built_at DESC LIMIT 1`, orgId, period.key, period.start, period.end);
 
   const rateFor = (filter: (r: Row) => boolean) => { const rs = rateRows.filter(filter); return pct(rs.reduce((s, r) => s + r.p, 0), rs.reduce((s, r) => s + r.ab, 0)); };
   const kidsFor = (filter: (r: Row) => boolean) => new Set(servedBySession.filter(filter).map((r) => r.kid_id)).size;
   const sessFor = (filter: (r: Row) => boolean) => sess.filter(filter).reduce((s, r) => s + r.n, 0);
   const programs = [...new Set(sess.map((r) => r.program))];
   const sites = [...new Set(sess.map((r) => r.site))];
-  const byProgram: Breakdown[] = programs.map((p) => ({ label: PROGRAM_LABEL[p] ?? p, rate: rateFor((r) => r.program === p), kids: kidsFor((r) => r.program === p), sessions: sessFor((r) => r.program === p), evidence_ref: `attendance:program:${p}`, locked: p === 'counseling' }));
-  const bySite: Breakdown[] = sites.map((s) => ({ label: SITE_SHORT[s] ?? s, rate: rateFor((r) => r.site === s), kids: kidsFor((r) => r.site === s), sessions: sessFor((r) => r.site === s), evidence_ref: `attendance:site:${s}`, locked: s === 'Tidepath office' }));
+  const byProgram: Breakdown[] = programs.map((p) => ({ label: programLabel(p), rate: rateFor((r) => r.program === p), kids: kidsFor((r) => r.program === p), sessions: sessFor((r) => r.program === p), evidence_ref: `attendance:program:${p}`, locked: p === 'counseling' }));
+  const bySite: Breakdown[] = sites.map((s) => ({ label: shortSite(env, s), rate: rateFor((r) => r.site === s), kids: kidsFor((r) => r.site === s), sessions: sessFor((r) => r.site === s), evidence_ref: `attendance:site:${s}`, locked: isDemo(env) && s === 'Tidepath office' }));
   const byLanguage: Breakdown[] = (['es', 'ht', 'en'] as Lang[]).map((l) => ({ label: LANG_NAME[l], rate: null, kids: new Set(served.filter((r) => r.language === l).map((r) => r.kid_id)).size, sessions: 0, evidence_ref: `language:${l}` }));
   const spark = weekly.map((w) => w.rate);
   // cumulative kids served by week for the sparkline
   const firstSeen = new Map<number, string>();
-  for (const r of await all(env, `SELECT a.kid_id, MIN(s.held_at) d FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND a.mark='present' AND s.held_at BETWEEN ? AND ? GROUP BY a.kid_id`, orgId, Q.start, Q.end)) firstSeen.set(r.kid_id, r.d);
+  for (const r of await all(env, `SELECT a.kid_id, MIN(s.held_at) d FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND a.mark='present' AND s.held_at BETWEEN ? AND ? GROUP BY a.kid_id`, orgId, period.start, period.end)) firstSeen.set(r.kid_id, r.d);
   const cum = weekly.map((w) => [...firstSeen.values()].filter((d) => d <= addDays(w.week, 6)).length);
-  const hoursByWeek = (await all(env, `SELECT held_on, SUM(hours) h FROM hours WHERE org_id=? AND superseded_by IS NULL AND held_on BETWEEN ? AND ? GROUP BY held_on ORDER BY held_on`, orgId, Q.start, Q.end));
+  const hoursByWeek = (await all(env, `SELECT held_on, SUM(hours) h FROM hours WHERE org_id=? AND superseded_by IS NULL AND held_on BETWEEN ? AND ? GROUP BY held_on ORDER BY held_on`, orgId, period.start, period.end));
   let acc = 0; const hoursCum = weekly.map((w) => { acc = hoursByWeek.filter((h) => h.held_on <= addDays(w.week, 6)).reduce((s, h) => s + h.h, 0); return Math.round(acc); });
   return {
-    quarter: 'FY27Q1', label: 'Q1 FY2027', period: Q, org: orgRow?.name ?? env.ORG_NAME,
+    quarter: period.key, label: period.label, period: { start: period.start, end: period.end }, org: org.name,
+    available_quarters: quarters,
     generated_from: { sheets, signups, hours_entries: hs.entries },
     traced: { linked, total: rowsRead },
     kpis: [
-      { key: 'kids_served', label: 'Kids served', value: String(kidsServed), sub: `from ${families} families`, evidence_ref: 'kids_served', spark: cum },
+      { key: 'kids_served', label: 'Kids served', value: String(kidsServed), sub: `from ${families} ${families === 1 ? 'family' : 'families'}`, evidence_ref: 'kids_served', spark: cum },
       { key: 'attendance', label: 'Showed up', value: `${Math.round(quarterRate)}%`, sub: `${U} unclear mark${U === 1 ? '' : 's'} left out`, evidence_ref: 'attendance:all', spark },
-      { key: 'sessions', label: 'Sessions held', value: String(totalSessions), sub: `at ${places} places`, evidence_ref: 'sessions', spark: weekly.map(() => 1) },
+      { key: 'sessions', label: 'Sessions held', value: String(totalSessions), sub: `at ${places} ${places === 1 ? 'place' : 'places'}`, evidence_ref: 'sessions', spark: weekly.map(() => 1) },
       { key: 'hours', label: 'Volunteer hours', value: String(hs.total), sub: `${hs.dupes} duplicate${hs.dupes === 1 ? '' : 's'} removed`, evidence_ref: 'hours', spark: hoursCum },
     ],
     families_served: families,
@@ -443,17 +470,19 @@ export async function report(env: Env, orgId: number): Promise<ReportResponse> {
   };
 }
 
-export async function evidence(env: Env, orgId: number, ref: string): Promise<EvidenceResponse> {
+export async function evidence(env: Env, orgId: number, ref: string, query: PeriodQuery = {}): Promise<EvidenceResponse> {
+  const org = await getOrg(env, orgId);
+  const period = resolveReportPeriod(env, org, query);
   const parts = ref.split(':');
   const base = `SELECT s.id, s.held_at, s.site, s.program, s.photo_url, m.full_name fac, SUM(a.mark='present') p, SUM(a.mark='absent') ab, SUM(a.mark='unclear') u
     FROM sessions s
     LEFT JOIN attendance a ON a.session_id=s.id AND a.org_id=s.org_id AND a.kid_id IS NOT NULL
     LEFT JOIN mentors m ON m.id=s.facilitator_mentor_id AND m.org_id=s.org_id
     WHERE s.org_id=? AND s.held_at BETWEEN ? AND ? AND s.status='confirmed'`;
-  let sql = base, binds: unknown[] = [orgId, Q.start, Q.end], title = '', recFilter = '', recBinds: unknown[] = [];
+  let sql = base, binds: unknown[] = [orgId, period.start, period.end], title = '', recFilter = '', recBinds: unknown[] = [];
   if (parts[0] === 'attendance' || parts[0] === 'sessions') {
-    if (parts[1] === 'program') { sql += ' AND s.program=?'; binds.push(parts[2]); title = `${PROGRAM_LABEL[parts[2]] ?? parts[2]}`; }
-    if (parts[1] === 'site') { sql += ' AND s.site=?'; binds.push(parts.slice(2).join(':')); title = SITE_SHORT[parts.slice(2).join(':')] ?? parts[2]; }
+    if (parts[1] === 'program') { sql += ' AND s.program=?'; binds.push(parts[2]); title = programLabel(parts[2]); }
+    if (parts[1] === 'site') { const siteVal = parts.slice(2).join(':'); sql += ' AND s.site=?'; binds.push(siteVal); title = shortSite(env, siteVal); }
   }
   if (parts[0] === 'data_quality') { recFilter = ' AND a.kid_id IS NULL'; }
   if (parts[0] === 'language') { recFilter = ` AND a.mark='present' AND f.language=?`; recBinds = [parts[1]]; }
@@ -466,20 +495,20 @@ export async function evidence(env: Env, orgId: number, ref: string): Promise<Ev
   const ids = visible.map((s) => s.id);
   let records: EvidenceResponse['records'] = [];
   if (parts[0] === 'hours') {
-    const hrs = await all(env, `SELECT h.*, m.full_name FROM hours h JOIN mentors m ON m.id=h.mentor_id AND m.org_id=h.org_id WHERE h.org_id=? AND h.held_on BETWEEN ? AND ? ORDER BY (h.superseded_by IS NOT NULL) DESC, h.held_on DESC LIMIT 80`, orgId, Q.start, Q.end);
-    const hs = await hoursStats(env, orgId);
+    const hrs = await all(env, `SELECT h.*, m.full_name FROM hours h JOIN mentors m ON m.id=h.mentor_id AND m.org_id=h.org_id WHERE h.org_id=? AND h.held_on BETWEEN ? AND ? ORDER BY (h.superseded_by IS NOT NULL) DESC, h.held_on DESC LIMIT 80`, orgId, period.start, period.end);
+    const hs = await hoursStats(env, orgId, period);
     return { ref, title: 'Volunteer hours', value: String(hs.total), formula: `Sum of ${hs.entries - hs.dupes} hours entries. ${hs.dupes} entr${hs.dupes === 1 ? 'y' : 'ies'} for the same mentor, date, site and program counted once.`, summary: `${hs.mentors} volunteers · ${hs.entries} entries`, sessions: [],
-      records: hrs.map((h) => ({ session_id: h.session_id, held_at: h.held_on, site: h.site ? SITE_SHORT[h.site] ?? h.site : 'Event', row_index: null, raw_text: h.raw_text, mark: null, kid_name: `${h.full_name} · ${h.hours} h · ${h.source}`, probability: null, photo_url: null, bbox: null, confirmed_at: h.reported_at, note: h.superseded_by ? 'Reported twice, counted once' : h.note ?? undefined })) };
+      records: hrs.map((h) => ({ session_id: h.session_id, held_at: h.held_on, site: h.site ? shortSite(env, h.site) : 'Event', row_index: null, raw_text: h.raw_text, mark: null, kid_name: `${h.full_name} · ${h.hours} h · ${h.source}`, probability: null, photo_url: null, bbox: null, confirmed_at: h.reported_at, note: h.superseded_by ? 'Reported twice, counted once' : h.note ?? undefined })) };
   }
   if (parts[0] === 'followups' || parts[0] === 'matches') {
     const isF = parts[0] === 'followups';
     const rows = isF
-      ? await all(env, `SELECT fu.*, k.first_name, k.last_name, (SELECT MIN(happened_at) FROM contacts c WHERE c.org_id=fu.org_id AND c.followup_id=fu.id) contact_at FROM followups fu JOIN kids k ON k.id=fu.kid_id AND k.org_id=fu.org_id WHERE fu.org_id=? AND fu.severity IN ('call','urgent') ORDER BY fu.created_at DESC`, orgId)
+      ? await all(env, `SELECT fu.*, k.first_name, k.last_name, (SELECT MIN(happened_at) FROM contacts c WHERE c.org_id=fu.org_id AND c.followup_id=fu.id) contact_at FROM followups fu JOIN kids k ON k.id=fu.kid_id AND k.org_id=fu.org_id WHERE fu.org_id=? AND fu.severity IN ('call','urgent') AND fu.created_at BETWEEN ? AND ? ORDER BY fu.created_at DESC`, orgId, period.start, period.end + 'T23:59:59')
       : await all(env, `SELECT x.*, k.first_name, k.last_name, m.full_name FROM matches x JOIN kids k ON k.id=x.kid_id AND k.org_id=x.org_id JOIN mentors m ON m.id=x.mentor_id AND m.org_id=x.org_id WHERE x.org_id=? ORDER BY x.started_at DESC`, orgId);
-    const fs = await followupStats(env, orgId);
+    const fs = await followupStats(env, orgId, period);
     return { ref, title: isF ? 'Kids who started missing' : 'Mentor matches', value: isF ? `${fs.flagged} flagged` : `${rows.filter((r) => !r.ended_at).length} active`,
-      formula: isF ? `A flag is raised at the second missed session in a row, or the third in a month. Reached = a call, a reply, or a closed follow-up.` : 'Active = started on or before Sep 30 and not ended.',
-      summary: isF ? `${fs.reached} reached · median ${fs.median ?? '–'} days from first miss to contact` : '', sessions: [],
+      formula: isF ? `A flag is raised at the second missed session in a row, or the third in a month. Reached = a call, a reply, or a closed follow-up.` : `Active = started on or before ${md(period.end)} and not ended.`,
+      summary: isF ? `${fs.reached} reached · median ${fs.median ?? 'none'} days from first miss to contact` : '', sessions: [],
       records: rows.map((r) => ({ session_id: 0, held_at: (isF ? r.created_at : r.started_at).slice(0, 10), site: '', row_index: null, raw_text: null, mark: null, kid_name: isF ? `${r.first_name} ${r.last_name} · ${r.status}${r.contact_at ? ` · reached ${md(r.contact_at)}` : ''}` : `${r.first_name} ${r.last_name} ↔ ${r.full_name}${r.ended_at ? ` (ended ${md(r.ended_at)})` : ''}`, probability: null, photo_url: null, bbox: null, confirmed_at: null })) };
   }
   if (ids.length) {
@@ -489,18 +518,18 @@ export async function evidence(env: Env, orgId: number, ref: string): Promise<Ev
       LEFT JOIN kids k ON k.id=a.kid_id AND k.org_id=a.org_id
       LEFT JOIN families f ON f.id=k.family_id AND f.org_id=k.org_id
       WHERE a.org_id=? AND a.session_id IN (${ids.map(() => '?').join(',')})${recFilter} ORDER BY s.held_at DESC, a.row_index LIMIT 400`, orgId, ...ids, ...recBinds))
-      .map((a) => ({ session_id: a.session_id, held_at: a.held_at, site: SITE_SHORT[a.site] ?? a.site, row_index: a.row_index, raw_text: a.raw_text, mark: a.mark as Mark, kid_name: a.first_name ? `${a.first_name} ${a.last_name}` : null, probability: a.match_probability, photo_url: a.photo_url, bbox: parseBox(a.bbox), confirmed_at: a.confirmed_at, note: a.kid_id ? undefined : 'No enrolled kid matched; left out of every count' }));
+      .map((a) => ({ session_id: a.session_id, held_at: a.held_at, site: shortSite(env, a.site), row_index: a.row_index, raw_text: a.raw_text, mark: a.mark as Mark, kid_name: a.first_name ? `${a.first_name} ${a.last_name}` : null, probability: a.match_probability, photo_url: a.photo_url, bbox: parseBox(a.bbox), confirmed_at: a.confirmed_at, note: a.kid_id ? undefined : 'No enrolled kid matched; left out of every count' }));
   }
-  const sessOut = visible.map((s) => ({ session_id: s.id, held_at: s.held_at, site: SITE_SHORT[s.site] ?? s.site, program: s.program, facilitator: s.fac, present: s.p || 0, absent: s.ab || 0, unclear: s.u || 0, rate: pct(s.p || 0, s.ab || 0), photo_url: s.photo_url }));
+  const sessOut = visible.map((s) => ({ session_id: s.id, held_at: s.held_at, site: shortSite(env, s.site), program: s.program, facilitator: s.fac, present: s.p || 0, absent: s.ab || 0, unclear: s.u || 0, rate: pct(s.p || 0, s.ab || 0), photo_url: s.photo_url }));
   const rate = pct(P, A);
   const counselNote = counseling.length ? `. Counseling: ${counseling.length} sessions counted from the counseling records, no names shown.` : '';
-  if (parts[0] === 'sessions') return { ref, title: 'Sessions held', value: String(sessions.length), formula: `Every session with a captured sheet or counseling count between Jul 1 and Sep 30${counselNote || '.'}`, summary: `${visible.length} sheets photographed`, sessions: sessOut, records: [] };
+  if (parts[0] === 'sessions') return { ref, title: 'Sessions held', value: String(sessions.length), formula: `Every session with a captured sheet or counseling count between ${md(period.start)} and ${md(period.end)}${counselNote || '.'}`, summary: `${visible.length} sheets photographed`, sessions: sessOut, records: [] };
   if (parts[0] === 'kids_served' || parts[0] === 'language') {
     const kidsN = new Set(records.filter((r) => r.kid_name).map((r) => r.kid_name)).size;
-    return { ref, title: parts[0] === 'language' ? `Kids from ${LANG_NAME[parts[1]]}-speaking families` : 'Kids served', value: String(kidsN), formula: 'Unique kids marked present on at least one sheet this quarter' + (counselNote || '.'), summary: `${records.length} present marks across ${visible.length} sheets`, sessions: sessOut, records };
+    return { ref, title: parts[0] === 'language' ? `Kids from ${LANG_NAME[parts[1]]}-speaking families` : 'Kids served', value: String(kidsN), formula: 'Unique kids marked present on at least one sheet in this period' + (counselNote || '.'), summary: `${records.length} present marks across ${visible.length} sheets`, sessions: sessOut, records };
   }
   if (parts[0] === 'data_quality') return { ref, title: 'Lines left out', value: String(records.length), formula: 'Names on a sheet that no enrolled kid matched and staff chose to skip. They are not counted anywhere.', summary: '', sessions: sessOut.filter((s) => records.some((r) => r.session_id === s.session_id)), records };
-  return { ref, title: `Showed up${title ? ` · ${title}` : ''}`, value: rate !== null ? `${Math.round(rate)}%` : '–', formula: `${P} here ÷ (${P} here + ${A} missed)${Un ? ` · ${Un} unclear left out` : ''}${counselNote}`, summary: `${visible.length} sheets · ${records.length} lines`, sessions: sessOut, records };
+  return { ref, title: `Showed up${title ? ` · ${title}` : ''}`, value: rate !== null ? `${Math.round(rate)}%` : '0%', formula: `${P} here ÷ (${P} here + ${A} missed)${Un ? ` · ${Un} unclear left out` : ''}${counselNote}`, summary: `${visible.length} sheets · ${records.length} lines`, sessions: sessOut, records };
 }
 
 export async function search(env: Env, orgId: number, q: string): Promise<SearchResult[]> {

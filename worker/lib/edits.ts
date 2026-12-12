@@ -2,12 +2,15 @@
 // across the app (Calls, Today, Report, the kid, the family), so the UI can show the ripple.
 import type { EditResponse, Lang, LiveSummary, Mark, Ripple, Severity } from '../../shared/types';
 import { refreshFollowups } from './followups';
-import { type Env, HttpError, normalize, nowISO, LANG_NAME, SITE_SHORT } from './util';
+import { getOrg } from './org';
+import { currentQuarter } from './periods';
+import { type Env, HttpError, isDemo, normalize, nowISO, shortSite, todayISO, LANG_NAME } from './util';
 import { report } from './views';
 
 type Row = Record<string, any>;
 
 export async function liveSummary(env: Env, orgId: number): Promise<LiveSummary> {
+  const org = await getOrg(env, orgId);
   const c = (await env.DB.prepare(`SELECT SUM(status='open' AND severity IN ('call','urgent')) open, SUM(status='open' AND severity='urgent') urgent, SUM(status='open' AND severity='watch') watch FROM followups WHERE org_id=?`).bind(orgId).first()) as Row;
   const r = await report(env, orgId);
   const al = (await env.DB.prepare(`SELECT COUNT(*) n FROM aliases WHERE org_id=? AND source!='record'`).bind(orgId).first()) as Row;
@@ -18,29 +21,30 @@ export async function liveSummary(env: Env, orgId: number): Promise<LiveSummary>
     const j = JSON.parse(ls.raw_json);
     last = { id: ls.id, kid: `${j.kid_first ?? ''} ${j.kid_last ?? ''}`.trim(), guardian: `${j.guardian_first ?? ''} ${j.guardian_last ?? ''}`.trim(), status: ls.status, matched_to: ls.status === 'linked' && ls.household_name ? `${ls.household_name} family` : null, family_id: ls.family_id, kid_id: ls.kid_id, at: ls.received_at };
   }
-  return { calls_open: c?.open ?? 0, urgent: c?.urgent ?? 0, watch: c?.watch ?? 0, attendance_rate: Number(r.kpis[1].value.replace('%', '')), kids_served: Number(r.kpis[0].value), hours: Number(r.kpis[3].value), sheets: r.data_quality.sheets, aliases: al?.n ?? 0, signups: sc?.n ?? 0, last_signup: last, updated_at: nowISO(env) };
+  const attRate = Number(r.kpis[1].value.replace('%', ''));
+  return { calls_open: c?.open ?? 0, urgent: c?.urgent ?? 0, watch: c?.watch ?? 0, attendance_rate: Number.isFinite(attRate) ? attRate : 0, kids_served: Number(r.kpis[0].value) || 0, hours: Number(r.kpis[3].value) || 0, sheets: r.data_quality.sheets, aliases: al?.n ?? 0, signups: sc?.n ?? 0, last_signup: last, updated_at: nowISO(env, org.time_zone) };
 }
 
-async function kidSnapshot(env: Env, orgId: number, kidId: number) {
+async function kidSnapshot(env: Env, orgId: number, kidId: number, qStart: string, qEnd: string) {
   const k = (await env.DB.prepare(`SELECT k.first_name, k.last_name, k.grade, k.school, k.site, k.program,
     (SELECT severity FROM followups f WHERE f.org_id=k.org_id AND f.kid_id=k.id AND f.status='open' ORDER BY created_at DESC LIMIT 1) sev,
     (SELECT id FROM followups f WHERE f.org_id=k.org_id AND f.kid_id=k.id AND f.status='open' ORDER BY created_at DESC LIMIT 1) fu,
-    (SELECT COUNT(*) FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=k.org_id AND a.kid_id=k.id AND a.mark='present' AND s.status='confirmed' AND s.program=k.program AND (k.program!='mentoring' OR s.site=k.site) AND s.held_at BETWEEN '2026-07-01' AND '2026-09-30') p,
-    (SELECT COUNT(*) FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=k.org_id AND a.kid_id=k.id AND a.mark='absent' AND s.status='confirmed' AND s.program=k.program AND (k.program!='mentoring' OR s.site=k.site) AND s.held_at BETWEEN '2026-07-01' AND '2026-09-30') ab
-    FROM kids k WHERE k.id=? AND k.org_id=?`).bind(kidId, orgId).first()) as Row | null;
+    (SELECT COUNT(*) FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=k.org_id AND a.kid_id=k.id AND a.mark='present' AND s.status='confirmed' AND s.program=k.program AND (k.program!='mentoring' OR s.site=k.site) AND s.held_at BETWEEN ? AND ?) p,
+    (SELECT COUNT(*) FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=k.org_id AND a.kid_id=k.id AND a.mark='absent' AND s.status='confirmed' AND s.program=k.program AND (k.program!='mentoring' OR s.site=k.site) AND s.held_at BETWEEN ? AND ?) ab
+    FROM kids k WHERE k.id=? AND k.org_id=?`).bind(qStart, qEnd, qStart, qEnd, kidId, orgId).first()) as Row | null;
   if (!k) return null;
   return { name: `${k.first_name} ${k.last_name}`, sev: (k.sev || 'fine') as Severity, fu: k.fu as number | null, rate: k.p + k.ab ? Math.round((k.p / (k.p + k.ab)) * 100) : null, grade: k.grade, school: k.school };
 }
 const SEV_LABEL: Record<Severity, string> = { fine: 'On track', watch: 'Keep an eye', call: 'Call this week', urgent: 'Urgent' };
 
-async function diff(env: Env, orgId: number, before: LiveSummary, kidIds: number[], kidsBefore: Map<number, Awaited<ReturnType<typeof kidSnapshot>>>): Promise<Ripple[]> {
+async function diff(env: Env, orgId: number, before: LiveSummary, kidIds: number[], kidsBefore: Map<number, Awaited<ReturnType<typeof kidSnapshot>>>, qStart: string, qEnd: string): Promise<Ripple[]> {
   const after = await liveSummary(env, orgId);
   const out: Ripple[] = [];
   for (const id of kidIds) {
-    const b = kidsBefore.get(id), a = await kidSnapshot(env, orgId, id);
+    const b = kidsBefore.get(id), a = await kidSnapshot(env, orgId, id, qStart, qEnd);
     if (!a) continue;
     if (b && b.sev !== a.sev) out.push({ kind: (a.sev === 'call' || a.sev === 'urgent') ? 'calls' : 'kid', label: a.name, from: SEV_LABEL[b.sev], to: SEV_LABEL[a.sev], href: (a.sev === 'call' || a.sev === 'urgent') && a.fu ? `/calls/${a.fu}` : `/people/kids/${id}` });
-    if (b && b.rate !== a.rate && a.rate !== null) out.push({ kind: 'people', label: `${a.name} · showed up`, from: `${b.rate ?? '–'}%`, to: `${a.rate}%`, href: `/people/kids/${id}` });
+    if (b && b.rate !== a.rate && a.rate !== null) out.push({ kind: 'people', label: `${a.name} · showed up`, from: `${b.rate ?? 'None'}%`, to: `${a.rate}%`, href: `/people/kids/${id}` });
     if (b && b.name !== a.name) out.push({ kind: 'people', label: 'Name everywhere', from: b.name, to: a.name, href: `/people/kids/${id}` });
   }
   if (before.calls_open !== after.calls_open) out.push({ kind: 'calls', label: 'Families to call', from: String(before.calls_open), to: String(after.calls_open), href: '/calls' });
@@ -51,84 +55,99 @@ async function diff(env: Env, orgId: number, before: LiveSummary, kidIds: number
   return out;
 }
 
-export async function editAttendance(env: Env, orgId: number, attendanceId: number, mark: Mark): Promise<EditResponse> {
+export async function editAttendance(env: Env, orgId: number, attendanceId: number, mark: Mark, staffName?: string): Promise<EditResponse> {
   const t0 = Date.now();
   if (!['present', 'absent', 'unclear'].includes(mark)) throw new HttpError(400, 'mark', 'Mark must be present, absent or unclear.');
+  const org = await getOrg(env, orgId);
+  const q = currentQuarter(todayISO(env, org.time_zone), org.fiscal_year_start_month);
   const a = (await env.DB.prepare(`SELECT a.*, s.held_at, s.site FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.id=? AND a.org_id=?`).bind(attendanceId, orgId).first()) as Row | null;
   if (!a) throw new HttpError(404, 'no_line', 'That attendance line does not exist.');
   const before = await liveSummary(env, orgId);
-  const kb = new Map([[a.kid_id, a.kid_id ? await kidSnapshot(env, orgId, a.kid_id) : null]]);
-  await env.DB.prepare(`UPDATE attendance SET mark=?, match_method=CASE WHEN match_method='auto' THEN 'staff' ELSE match_method END, confirmed_at=? WHERE id=? AND org_id=?`).bind(mark, nowISO(env), attendanceId, orgId).run();
-  if (a.kid_id) await refreshFollowups(env, orgId, [a.kid_id]);
+  const kb = new Map([[a.kid_id, a.kid_id ? await kidSnapshot(env, orgId, a.kid_id, q.start, q.end) : null]]);
+  const now = nowISO(env, org.time_zone);
+  const actor = staffName?.trim() || (isDemo(env) ? env.STAFF_NAME : 'Staff');
+  await env.DB.prepare(`UPDATE attendance SET mark=?, match_method=CASE WHEN match_method='auto' THEN 'staff' ELSE match_method END, confirmed_at=? WHERE id=? AND org_id=?`).bind(mark, now, attendanceId, orgId).run();
+  if (a.kid_id) await refreshFollowups(env, orgId, [a.kid_id], { staffName: actor });
   const k = kb.get(a.kid_id);
-  await env.DB.prepare(`INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, 'alias', ?, ?, ?, ?)`).bind(orgId, `${env.STAFF_NAME} changed ${k?.name ?? 'a line'} on ${SITE_SHORT[a.site] ?? a.site} ${a.held_at} to ${mark === 'present' ? 'here' : mark === 'absent' ? 'missed' : 'unclear'}`, k?.name ?? 'a line', `/people/kids/${a.kid_id}`, nowISO(env)).run();
-  return { ok: true, changes: await diff(env, orgId, before, a.kid_id ? [a.kid_id] : [], kb), ms: Date.now() - t0 };
+  await env.DB.prepare(`INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, 'alias', ?, ?, ?, ?)`).bind(orgId, `${actor} changed ${k?.name ?? 'a line'} on ${shortSite(env, a.site)} ${a.held_at} to ${mark === 'present' ? 'here' : mark === 'absent' ? 'missed' : 'unclear'}`, k?.name ?? 'a line', `/people/kids/${a.kid_id}`, now).run();
+  return { ok: true, changes: await diff(env, orgId, before, a.kid_id ? [a.kid_id] : [], kb, q.start, q.end), ms: Date.now() - t0 };
 }
 
-export async function addAttendance(env: Env, orgId: number, sessionId: number, kidId: number, mark: Mark): Promise<EditResponse> {
+export async function addAttendance(env: Env, orgId: number, sessionId: number, kidId: number, mark: Mark, staffName?: string): Promise<EditResponse> {
   const t0 = Date.now();
+  const org = await getOrg(env, orgId);
+  const q = currentQuarter(todayISO(env, org.time_zone), org.fiscal_year_start_month);
   const s = (await env.DB.prepare(`SELECT * FROM sessions WHERE id=? AND org_id=?`).bind(sessionId, orgId).first()) as Row | null;
   if (!s) throw new HttpError(404, 'no_session', 'No such session.');
   const kid = (await env.DB.prepare(`SELECT id FROM kids WHERE id=? AND org_id=?`).bind(kidId, orgId).first()) as Row | null;
   if (!kid) throw new HttpError(404, 'no_kid', 'No such kid.');
   const before = await liveSummary(env, orgId);
-  const kb = new Map([[kidId, await kidSnapshot(env, orgId, kidId)]]);
+  const kb = new Map([[kidId, await kidSnapshot(env, orgId, kidId, q.start, q.end)]]);
+  const now = nowISO(env, org.time_zone);
   const exists = await env.DB.prepare(`SELECT id FROM attendance WHERE org_id=? AND session_id=? AND kid_id=?`).bind(orgId, sessionId, kidId).first<Row>();
-  if (exists) await env.DB.prepare(`UPDATE attendance SET mark=?, confirmed_at=? WHERE id=? AND org_id=?`).bind(mark, nowISO(env), exists.id, orgId).run();
+  if (exists) await env.DB.prepare(`UPDATE attendance SET mark=?, confirmed_at=? WHERE id=? AND org_id=?`).bind(mark, now, exists.id, orgId).run();
   else {
     const n = (await env.DB.prepare(`SELECT COUNT(*) n FROM attendance WHERE org_id=? AND session_id=?`).bind(orgId, sessionId).first()) as Row;
     const k = kb.get(kidId);
-    await env.DB.prepare(`INSERT INTO attendance (org_id, session_id, kid_id, raw_text, mark, row_index, match_probability, match_method, confirmed_at) VALUES (?,?,?,?,?,?,1,'staff',?)`).bind(orgId, sessionId, kidId, k?.name ?? '', mark, (n?.n ?? 0) + 1, nowISO(env)).run();
+    await env.DB.prepare(`INSERT INTO attendance (org_id, session_id, kid_id, raw_text, mark, row_index, match_probability, match_method, confirmed_at) VALUES (?,?,?,?,?,?,1,'staff',?)`).bind(orgId, sessionId, kidId, k?.name ?? '', mark, (n?.n ?? 0) + 1, now).run();
   }
-  await refreshFollowups(env, orgId, [kidId]);
-  return { ok: true, changes: await diff(env, orgId, before, [kidId], kb), ms: Date.now() - t0 };
+  await refreshFollowups(env, orgId, [kidId], { staffName });
+  return { ok: true, changes: await diff(env, orgId, before, [kidId], kb, q.start, q.end), ms: Date.now() - t0 };
 }
 
-export async function editKid(env: Env, orgId: number, kidId: number, body: Record<string, unknown>): Promise<EditResponse> {
+export async function editKid(env: Env, orgId: number, kidId: number, body: Record<string, unknown>, staffName?: string): Promise<EditResponse> {
   const t0 = Date.now();
   const allowed = ['first_name', 'last_name', 'preferred_name', 'grade', 'school', 'program', 'site', 'status'];
   const sets = Object.entries(body).filter(([k, v]) => allowed.includes(k) && typeof v === 'string');
   if (!sets.length) throw new HttpError(400, 'fields', 'Nothing to change.');
+  const org = await getOrg(env, orgId);
+  const today = todayISO(env, org.time_zone);
+  const q = currentQuarter(today, org.fiscal_year_start_month);
   const k = (await env.DB.prepare(`SELECT * FROM kids WHERE id=? AND org_id=?`).bind(kidId, orgId).first()) as Row | null;
   if (!k) throw new HttpError(404, 'no_kid', 'No such kid.');
   const before = await liveSummary(env, orgId);
-  const kb = new Map([[kidId, await kidSnapshot(env, orgId, kidId)]]);
+  const kb = new Map([[kidId, await kidSnapshot(env, orgId, kidId, q.start, q.end)]]);
+  const actor = staffName?.trim() || (isDemo(env) ? env.STAFF_NAME : 'Staff');
+  const now = nowISO(env, org.time_zone);
   await env.DB.prepare(`UPDATE kids SET ${sets.map(([c]) => `${c}=?`).join(', ')} WHERE id=? AND org_id=?`).bind(...sets.map(([, v]) => String(v).trim()), kidId, orgId).run();
   const nk = (await env.DB.prepare(`SELECT * FROM kids WHERE id=? AND org_id=?`).bind(kidId, orgId).first()) as Row;
-  if (nk.school !== k.school) await env.DB.prepare(`INSERT INTO kid_status_history (org_id, kid_id, from_status, to_status, from_school, to_school, changed_at, note) VALUES (?,?,?,?,?,?,?,?)`).bind(orgId, kidId, k.status, nk.status === 'active' ? 'changed_school' : nk.status, k.school, nk.school, env.DEMO_TODAY, `Changed by ${env.STAFF_NAME}`).run();
+  if (nk.school !== k.school) await env.DB.prepare(`INSERT INTO kid_status_history (org_id, kid_id, from_status, to_status, from_school, to_school, changed_at, note) VALUES (?,?,?,?,?,?,?,?)`).bind(orgId, kidId, k.status, nk.status === 'active' ? 'changed_school' : nk.status, k.school, nk.school, today, `Changed by ${actor}`).run();
   if (nk.school !== k.school && nk.status === 'active') await env.DB.prepare(`UPDATE kids SET status='changed_school' WHERE id=? AND org_id=?`).bind(kidId, orgId).run();
   const name = `${nk.first_name} ${nk.last_name}`;
-  await env.DB.prepare(`INSERT OR IGNORE INTO aliases (org_id, entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES (?, 'kid',?,?,?,'record',1,?)`).bind(orgId, kidId, name, normalize(name), nowISO(env)).run();
-  await refreshFollowups(env, orgId, [kidId]);
-  const changes = await diff(env, orgId, before, [kidId], kb);
+  await env.DB.prepare(`INSERT OR IGNORE INTO aliases (org_id, entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES (?, 'kid',?,?,?,'record',1,?)`).bind(orgId, kidId, name, normalize(name), now).run();
+  await refreshFollowups(env, orgId, [kidId], { staffName: actor });
+  const changes = await diff(env, orgId, before, [kidId], kb, q.start, q.end);
   if (nk.school !== k.school) changes.unshift({ kind: 'report', label: 'School history kept · counted once', from: k.school, to: nk.school, href: `/people/kids/${kidId}` });
   return { ok: true, changes, ms: Date.now() - t0 };
 }
 
-export async function editFamily(env: Env, orgId: number, familyId: number, body: Record<string, unknown>): Promise<EditResponse> {
+export async function editFamily(env: Env, orgId: number, familyId: number, body: Record<string, unknown>, staffName?: string): Promise<EditResponse> {
   const t0 = Date.now();
   const allowed = ['primary_contact_name', 'relationship', 'phone', 'language', 'neighborhood', 'household_name', 'email'];
   const sets = Object.entries(body).filter(([k, v]) => allowed.includes(k) && typeof v === 'string');
   if (!sets.length) throw new HttpError(400, 'fields', 'Nothing to change.');
+  const org = await getOrg(env, orgId);
+  const q = currentQuarter(todayISO(env, org.time_zone), org.fiscal_year_start_month);
   const f = (await env.DB.prepare(`SELECT * FROM families WHERE id=? AND org_id=?`).bind(familyId, orgId).first()) as Row | null;
   if (!f) throw new HttpError(404, 'no_family', 'No such family.');
   if (body.language && !['en', 'es', 'ht'].includes(String(body.language))) throw new HttpError(400, 'language', 'Language must be en, es or ht.');
   const before = await liveSummary(env, orgId);
   const kids = ((await env.DB.prepare(`SELECT id FROM kids WHERE org_id=? AND family_id=? AND program!='counseling'`).bind(orgId, familyId).all()).results as Row[]).map((r) => r.id);
   const kb = new Map<number, Awaited<ReturnType<typeof kidSnapshot>>>();
-  for (const id of kids) kb.set(id, await kidSnapshot(env, orgId, id));
+  for (const id of kids) kb.set(id, await kidSnapshot(env, orgId, id, q.start, q.end));
+  const now = nowISO(env, org.time_zone);
   await env.DB.prepare(`UPDATE families SET ${sets.map(([c]) => `${c}=?`).join(', ')} WHERE id=? AND org_id=?`).bind(...sets.map(([, v]) => String(v).trim()), familyId, orgId).run();
   const changes: Ripple[] = [];
   if (body.primary_contact_name && String(body.primary_contact_name) !== f.primary_contact_name) {
-    await env.DB.prepare(`INSERT OR IGNORE INTO aliases (org_id, entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES (?, 'family',?,?,?,'record',1,?)`).bind(orgId, familyId, String(body.primary_contact_name), normalize(String(body.primary_contact_name)), nowISO(env)).run();
+    await env.DB.prepare(`INSERT OR IGNORE INTO aliases (org_id, entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES (?, 'family',?,?,?,'record',1,?)`).bind(orgId, familyId, String(body.primary_contact_name), normalize(String(body.primary_contact_name)), now).run();
     changes.push({ kind: 'family', label: 'Guardian name everywhere', from: f.primary_contact_name, to: String(body.primary_contact_name).trim(), href: `/people/families/${familyId}` });
   }
   if (body.language && body.language !== f.language) {
     // open drafts must be rewritten in the new language
-    await env.DB.prepare(`UPDATE followups SET language=?, draft_text=NULL, draft_translation=NULL, updated_at=? WHERE org_id=? AND family_id=? AND status='open'`).bind(body.language, nowISO(env), orgId, familyId).run();
-    await refreshFollowups(env, orgId, kids);
+    await env.DB.prepare(`UPDATE followups SET language=?, draft_text=NULL, draft_translation=NULL, updated_at=? WHERE org_id=? AND family_id=? AND status='open'`).bind(body.language, now, orgId, familyId).run();
+    await refreshFollowups(env, orgId, kids, { staffName });
     changes.push({ kind: 'calls', label: 'Message language', from: LANG_NAME[f.language], to: LANG_NAME[body.language as Lang], href: '/calls' });
   }
   if (body.phone && body.phone !== f.phone) changes.push({ kind: 'calls', label: 'Phone on every call', from: f.phone, to: String(body.phone).trim(), href: '/calls' });
-  return { ok: true, changes: [...changes, ...(await diff(env, orgId, before, kids, kb))], ms: Date.now() - t0 };
+  return { ok: true, changes: [...changes, ...(await diff(env, orgId, before, kids, kb, q.start, q.end))], ms: Date.now() - t0 };
 }

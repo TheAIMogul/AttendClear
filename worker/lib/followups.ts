@@ -1,7 +1,8 @@
 // Follow-up engine: attendance pattern → severity (Decisions API) → message draft (gpt-5.5) → one open follow-up per kid.
 import type { Fact, Lang, Severity } from '../../shared/types';
 import { decide, respond } from './ai';
-import { type Env, addDays, daysBetween, md, dowLong, time12, nowISO, LANG_NAME, SITE_SHORT } from './util';
+import { getOrg } from './org';
+import { type Env, addDays, daysBetween, isDemo, md, dowLong, time12, nowISO, todayISO, LANG_NAME, shortSite } from './util';
 
 export const SEV_RANK: Record<Severity, number> = { fine: 0, watch: 1, call: 2, urgent: 3 };
 const LEVELS = [
@@ -31,22 +32,23 @@ export function ruleSeverity(f: Pick<KidFeatures, 'consecutive_misses' | 'misses
   return 'fine';
 }
 
-/** Next scheduled session for a program/site after `from`. Known schedules first, then "same weekday next week" from history. */
+/** Next scheduled session for a program/site after `from`. Demo uses Tidepath schedule; product infers from latest session. */
 export async function nextSession(env: Env, orgId: number, program: string, site: string, from: string): Promise<{ date: string; time: string } | null> {
-  const fixed: Record<string, { dow: number; time: string; every?: number; anchor?: string }> = {
-    'mentoring|Citrus Grove MS': { dow: 3, time: '16:00' },
-    'mentoring|West Little River CC': { dow: 4, time: '16:30' },
-    'counseling|Tidepath office': { dow: 1, time: '15:00' },
-  };
-  const f = fixed[`${program}|${site}`];
-  if (f) {
-    for (let i = 1; i <= 14; i++) { const d = addDays(from, i); if (new Date(d + 'T12:00:00Z').getUTCDay() === f.dow) return { date: d, time: f.time }; }
-  }
-  if (program === 'workshop') {
-    // biweekly Tuesdays alternating sites: next after Sep 15 (WLR) is Sep 29 (CG), then Oct 13 (WLR)
-    const order = [['2026-09-29', 'Citrus Grove MS'], ['2026-10-13', 'West Little River CC'], ['2026-10-27', 'Citrus Grove MS']];
-    const hit = order.find(([d, s]) => d > from && s === site);
-    if (hit) return { date: hit[0], time: '18:00' };
+  if (isDemo(env)) {
+    const fixed: Record<string, { dow: number; time: string }> = {
+      'mentoring|Citrus Grove MS': { dow: 3, time: '16:00' },
+      'mentoring|West Little River CC': { dow: 4, time: '16:30' },
+      'counseling|Tidepath office': { dow: 1, time: '15:00' },
+    };
+    const f = fixed[`${program}|${site}`];
+    if (f) {
+      for (let i = 1; i <= 14; i++) { const d = addDays(from, i); if (new Date(d + 'T12:00:00Z').getUTCDay() === f.dow) return { date: d, time: f.time }; }
+    }
+    if (program === 'workshop') {
+      const order = [['2026-09-29', 'Citrus Grove MS'], ['2026-10-13', 'West Little River CC'], ['2026-10-27', 'Citrus Grove MS']];
+      const hit = order.find(([d, s]) => d > from && s === site);
+      if (hit) return { date: hit[0], time: '18:00' };
+    }
   }
   const last = await env.DB.prepare('SELECT held_at, start_time FROM sessions WHERE org_id=? AND program=? AND site=? ORDER BY held_at DESC LIMIT 1').bind(orgId, program, site).first<{ held_at: string; start_time: string }>();
   if (!last) return null;
@@ -58,7 +60,8 @@ export const fmtNext = (n: { date: string; time: string } | null) => (n ? `${dow
 
 export async function featuresFor(env: Env, orgId: number, kidIds: number[]): Promise<KidFeatures[]> {
   if (!kidIds.length) return [];
-  const today = env.DEMO_TODAY;
+  const org = await getOrg(env, orgId);
+  const today = todayISO(env, org.time_zone);
   const since = addDays(today, -60);
   const ph = kidIds.map(() => '?').join(',');
   const kids = (await env.DB.prepare(`SELECT k.*, f.primary_contact_name AS guardian, f.relationship, f.phone, f.language, f.household_name,
@@ -99,8 +102,8 @@ export async function featuresFor(env: Env, orgId: number, kidIds: number[]): Pr
 
 export interface Scored { f: KidFeatures; severity: Severity; score: number; confidence: number; language: Lang; needs_review: boolean; source: 'decisions' | 'rules' }
 
-export async function score(env: Env, orgId: number, feats: KidFeatures[]): Promise<Scored[]> {
-  const today = env.DEMO_TODAY;
+export async function score(env: Env, orgId: number, feats: KidFeatures[], timeZone = 'America/New_York'): Promise<Scored[]> {
+  const today = todayISO(env, timeZone);
   const candidates = feats.filter((f) => f.sessions.length);
   if (!candidates.length) return [];
   const questions = candidates.flatMap((f) => [
@@ -181,33 +184,39 @@ function dayWords(iso: string, lang: Lang): string {
   return lang === 'en' ? `${m} ${n}` : lang === 'es' ? `${n} de ${m}` : `${n} ${m}`;
 }
 
-export async function draftMessage(env: Env, orgId: number, f: KidFeatures, language: Lang): Promise<{ message: string; english: string | null; highlights: string[] }> {
+export async function draftMessage(env: Env, orgId: number, f: KidFeatures, language: Lang, staffName?: string): Promise<{ message: string; english: string | null; highlights: string[] }> {
+  const org = await getOrg(env, orgId);
   const L = language;
   const mentorFirst = f.mentor ? f.mentor.split(' ')[0] : null;
+  const senderName = staffName?.trim() || (isDemo(env) ? env.STAFF_NAME : 'The team');
+  const orgName = org.name;
+  const officePhone = org.office_phone || '';
   const facts = {
     kid_name: f.preferred_name || f.first_name, guardian_full_name: f.guardian, guardian_relationship: f.relationship,
-    program: PROGRAM_WORD[L][f.program] ?? f.program, place: SITE_SHORT[f.site] ?? f.site,
+    program: PROGRAM_WORD[L][f.program] ?? f.program, place: shortSite(env, f.site),
     mentor_first_name: mentorFirst,
     missed_sessions: f.missed_dates.map((d) => `${WEEKDAYS[L][new Date(d + 'T12:00:00Z').getUTCDay()]} ${dayWords(d, L)}`),
     missed_count: f.missed_dates.length, consecutive_misses: f.consecutive_misses,
     last_attended: f.last_present ? dayWords(f.last_present, L) : null,
     next_session: f.next_session ? `${WEEKDAYS[L][new Date(f.next_session.date + 'T12:00:00Z').getUTCDay()]} ${dayWords(f.next_session.date, L)}, ${time12(f.next_session.time)}` : null,
-    office_phone: env.OFFICE_PHONE, staff_name: env.STAFF_NAME, organization: env.ORG_NAME,
+    office_phone: officePhone || null, staff_name: senderName, organization: orgName,
   };
-  const instructions = `You write short, warm, specific WhatsApp messages from ${env.ORG_NAME} to a parent or guardian. Write ONLY in ${LANG_NAME[L]}${L === 'ht' ? ' (Kreyòl ayisyen, standard orthography)' : ''}. Use ONLY the facts provided, worded exactly as given (dates, program word, place). Never invent names, dates, reasons or events. Under 70 words. Plain words a busy parent reads quickly. No emojis, no bullet points.
-Structure: greet the guardian respectfully by title and surname; say who is writing (${env.STAFF_NAME} from ${env.ORG_NAME}); say ${facts.kid_name} missed the listed sessions; say ${mentorFirst ? `${mentorFirst}, the mentor, is asking about ${facts.kid_name}` : 'the team misses them'}; ask if everything is OK; give the next session; invite a reply or a call to ${env.OFFICE_PHONE}; sign "${env.STAFF_NAME}, ${env.ORG_NAME}".`;
+  const phonePrompt = officePhone ? `invite a reply or a call to ${officePhone}; ` : 'invite a reply; ';
+  const instructions = `You write short, warm, specific messages from ${orgName} to a parent or guardian. Write ONLY in ${LANG_NAME[L]}${L === 'ht' ? ' (Kreyòl ayisyen, standard orthography)' : ''}. Use ONLY the facts provided, worded exactly as given (dates, program word, place). Never invent names, dates, reasons or events. Under 70 words. Plain words a busy parent reads quickly. No emojis, no bullet points.
+Structure: greet the guardian respectfully by title and surname; say who is writing (${senderName} from ${orgName}); say ${facts.kid_name} missed the listed sessions; say ${mentorFirst ? `${mentorFirst}, the mentor, is asking about ${facts.kid_name}` : 'the team misses them'}; ask if everything is OK; give the next session; ${phonePrompt}sign "${senderName}, ${orgName}".`;
   const raw = await respond(env, orgId, 'draft', { instructions, input: `Facts (JSON): ${JSON.stringify(facts)}`, schema: DRAFT_SCHEMA, effort: 'low', timeoutMs: 40000 });
   const j = JSON.parse(raw) as { message: string; english: string; highlights: string[] };
   const must = [facts.kid_name, mentorFirst, facts.place, ...f.missed_dates.map((d) => dayWords(d, L))].filter(Boolean) as string[];
-  const highlights = [...new Set([...(j.highlights || []), ...must])].filter((h) => h && j.message.includes(h) && h !== env.ORG_NAME && h !== env.OFFICE_PHONE && h !== env.STAFF_NAME);
+  const highlights = [...new Set([...(j.highlights || []), ...must])].filter((h) => h && j.message.includes(h) && h !== orgName && h !== officePhone && h !== senderName);
   return { message: j.message.trim(), english: L === 'en' ? null : j.english.trim(), highlights };
 }
 
 /** Score kids and create/update exactly one open follow-up each. Returns what changed. */
-export async function refreshFollowups(env: Env, orgId: number, kidIds: number[], opts: { draft?: boolean } = {}) {
+export async function refreshFollowups(env: Env, orgId: number, kidIds: number[], opts: { draft?: boolean; staffName?: string } = {}) {
+  const org = await getOrg(env, orgId);
   const feats = await featuresFor(env, orgId, kidIds);
-  const scored = await score(env, orgId, feats);
-  const now = nowISO(env);
+  const scored = await score(env, orgId, feats, org.time_zone);
+  const now = nowISO(env, org.time_zone);
   const created: { followup_id: number; kid_name: string; severity: Severity }[] = [];
   const updated: { followup_id: number; kid_name: string; from: Severity; to: Severity }[] = [];
   const drafts: Promise<void>[] = [];
@@ -240,9 +249,9 @@ export async function refreshFollowups(env: Env, orgId: number, kidIds: number[]
     if (needsDraft && opts.draft !== false) {
       drafts.push((async () => {
         try {
-          const d = await draftMessage(env, orgId, s.f, s.language);
+          const d = await draftMessage(env, orgId, s.f, s.language, opts.staffName);
           await env.DB.prepare(`UPDATE followups SET draft_text=?, draft_translation=?, facts_json=?, updated_at=? WHERE id=? AND org_id=?`)
-            .bind(d.message, d.english, JSON.stringify({ facts, highlights: d.highlights }), nowISO(env), id, orgId).run();
+            .bind(d.message, d.english, JSON.stringify({ facts, highlights: d.highlights }), nowISO(env, org.time_zone), id, orgId).run();
         } catch (e) { console.error('draft failed', e); }
       })());
     }

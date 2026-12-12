@@ -87,9 +87,12 @@ export const api = {
   testerCount: () => get<{ count: number }>('/api/early-testers/count'),
   importCsv: (file: File) => { const f = new FormData(); f.append('file', file); return post<ImportResult>('/api/import', f) },
 
-  report: (quarter: string) => get<ReportResponse>(`/api/report${qs({ quarter })}`),
-  evidence: (ref: string) => get<EvidenceResponse>(`/api/report/evidence/${encodeURIComponent(ref)}`),
-  snapshot: () => post<{ id: number; built_at: string }>('/api/report/snapshot'),
+  report: (p: { quarter?: string | null; start?: string | null; end?: string | null } = {}) =>
+    get<ReportResponse>(`/api/report${qs({ quarter: p.quarter ?? undefined, start: p.start ?? undefined, end: p.end ?? undefined })}`),
+  evidence: (ref: string, p: { quarter?: string | null; start?: string | null; end?: string | null } = {}) =>
+    get<EvidenceResponse>(`/api/report/evidence/${encodeURIComponent(ref)}${qs({ quarter: p.quarter ?? undefined, start: p.start ?? undefined, end: p.end ?? undefined })}`),
+  snapshot: (p: { quarter?: string | null; start?: string | null; end?: string | null } = {}) =>
+    post<{ id: number; built_at: string }>('/api/report/snapshot', p),
 
   integrations: () => get<Integration[]>('/api/integrations'),
   integrationAction: (href: string) => post<{ message: string }>(href),

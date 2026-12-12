@@ -288,9 +288,21 @@ export default function Calls() {
         <Detail key={id} id={id} initial={data?.items.find((x) => x.id === id) ?? null} onChanged={onChanged} />
       ) : (
         <section className="card detail">
-          {data && data.items.length === 0
-            ? <div className="state"><div className="title">All caught up.</div><div className="sub">No families waiting in this list.</div><Link className="btn dark sm" to="/today">Back to Today</Link></div>
-            : <ShimmerCard className="" lines={6} tall />}
+          {data && data.items.length === 0 ? (
+            data.counts.open + data.counts.sent + data.counts.replied + data.counts.watch === 0 ? (
+              <div className="state">
+                <div className="title">No follow-ups yet.</div>
+                <div className="sub">Once you capture sign-in sheets, families who miss sessions will appear here with drafted messages ready to review.</div>
+                <Link className="btn dark sm" to="/snap">Snap a sheet</Link>
+              </div>
+            ) : (
+              <div className="state">
+                <div className="title">All caught up.</div>
+                <div className="sub">No families waiting in this list.</div>
+                <Link className="btn dark sm" to="/today">Back to Today</Link>
+              </div>
+            )
+          ) : <ShimmerCard className="" lines={6} tall />}
         </section>
       )}
     </div>

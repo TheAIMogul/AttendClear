@@ -6,12 +6,13 @@ import { refreshFollowups, draftMessage, featuresFor } from './lib/followups';
 import * as edits from './lib/edits';
 import * as integrations from './lib/integrations';
 import * as messaging from './lib/messaging';
+import { getOrg } from './lib/org';
 import { DEMO_RESET, EARLY_TESTER_IP, SCENARIO_GLOBAL, SCENARIO_IP, SIGNUP_IP, ipKey, pruneRateLimits, takeSlot } from './lib/ratelimit';
 import { buildScenario, listScenarios, sheetSvg } from './lib/scenario';
 import * as sheets from './lib/sheets';
 import * as signups from './lib/signups';
 import * as testers from './lib/testers';
-import { type AppMode, type Env, HttpError, RateLimitError, isDemo, nowISO } from './lib/util';
+import { type AppMode, type Env, HttpError, RateLimitError, isDemo, localHour, nowISO, todayISO } from './lib/util';
 import * as views from './lib/views';
 
 type App = {
@@ -26,6 +27,12 @@ const origin = (c: Context<App>) => new URL(c.req.url).origin;
 const rateLimited = (c: Context<App>, retryAfter: number, message: string) => {
   c.header('Retry-After', String(retryAfter));
   return c.json({ error: { code: 'rate_limited', message, retry_after: retryAfter } }, 429);
+};
+const staffDisplayName = (c: Context<App>, mode: AppMode): string => {
+  if (mode === 'demo') return c.env.STAFF_NAME;
+  const a = c.get('auth');
+  if (!a) return '';
+  return a.name?.trim() || a.email.split('@')[0] || '';
 };
 
 /* ---------- Demo auto-reset: any successful write marks the data changed; the cron restores it an hour later ---------- */
@@ -146,7 +153,7 @@ export function createApp(mode: AppMode) {
   }
 
   /* ---------- Today ---------- */
-  app.get('/api/week', async (c) => c.json(await views.week(c.env, c.get('orgId'))));
+  app.get('/api/week', async (c) => c.json(await views.week(c.env, c.get('orgId'), staffDisplayName(c, mode))));
 
   /* ---------- Snap ---------- */
   if (mode === 'demo') {
@@ -155,10 +162,10 @@ export function createApp(mode: AppMode) {
   }
   app.post('/api/sheets/upload', async (c) => {
     const form = await c.req.formData();
-    return c.json(await sheets.upload(c.env, c.get('orgId'), form.get('photo') as unknown as File));
+    return c.json(await sheets.upload(c.env, c.get('orgId'), form.get('photo') as unknown as File, staffDisplayName(c, mode)));
   });
   app.post('/api/sheets/:id/read', async (c) => c.json(await sheets.read(c.env, c.get('orgId'), origin(c), Number(c.req.param('id')))));
-  app.post('/api/sheets/:id/confirm', async (c) => c.json(await sheets.confirm(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json<ConfirmRequest>())));
+  app.post('/api/sheets/:id/confirm', async (c) => c.json(await sheets.confirm(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json<ConfirmRequest>(), staffDisplayName(c, mode))));
   app.get('/api/sheets/:id/image.svg', async (c) => c.body(await sheetSvg(c.env, c.get('orgId'), Number(c.req.param('id'))), 200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': mode === 'product' ? 'private, no-store' : 'public, max-age=300' }));
   app.get('/api/photos/*', async (c) => {
     const key = c.req.path.replace(/^\/api\/photos\//, '');
@@ -227,6 +234,7 @@ export function createApp(mode: AppMode) {
   });
   app.post('/api/followups/:id/regenerate', async (c) => {
     const orgId = c.get('orgId');
+    const org = await getOrg(c.env, orgId);
     const id = Number(c.req.param('id'));
     const body = await c.req.json<{ language?: Lang }>().catch(() => ({} as { language?: Lang }));
     const row = await c.env.DB.prepare('SELECT kid_id, language, facts_json FROM followups WHERE id=? AND org_id=?').bind(id, orgId).first<Record<string, any>>();
@@ -234,20 +242,21 @@ export function createApp(mode: AppMode) {
     const [f] = await featuresFor(c.env, orgId, [row.kid_id]);
     if (!f) throw new HttpError(404, 'no_kid', 'No such kid.');
     const lang = (body.language || row.language) as Lang;
-    const d = await draftMessage(c.env, orgId, f, lang);
+    const d = await draftMessage(c.env, orgId, f, lang, staffDisplayName(c, mode));
     const facts = JSON.parse(row.facts_json || '[]');
     await c.env.DB.prepare('UPDATE followups SET draft_text=?, draft_translation=?, language=?, facts_json=?, updated_at=? WHERE id=? AND org_id=?')
-      .bind(d.message, d.english, lang, JSON.stringify({ facts: Array.isArray(facts) ? facts : facts.facts, highlights: d.highlights }), nowISO(c.env), id, orgId).run();
+      .bind(d.message, d.english, lang, JSON.stringify({ facts: Array.isArray(facts) ? facts : facts.facts, highlights: d.highlights }), nowISO(c.env, org.time_zone), id, orgId).run();
     return c.json(await fu(c.env, orgId, id));
   });
   app.patch('/api/followups/:id', async (c) => {
     const orgId = c.get('orgId');
+    const org = await getOrg(c.env, orgId);
     const id = Number(c.req.param('id'));
     const exists = await c.env.DB.prepare('SELECT id FROM followups WHERE id=? AND org_id=?').bind(id, orgId).first();
     if (!exists) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
     const { draft_text } = await c.req.json<{ draft_text: string }>();
     if (!draft_text?.trim()) throw new HttpError(400, 'empty', 'The message is empty.');
-    await c.env.DB.prepare('UPDATE followups SET draft_text=?, draft_translation=NULL, updated_at=? WHERE id=? AND org_id=?').bind(draft_text.trim(), nowISO(c.env), id, orgId).run();
+    await c.env.DB.prepare('UPDATE followups SET draft_text=?, draft_translation=NULL, updated_at=? WHERE id=? AND org_id=?').bind(draft_text.trim(), nowISO(c.env, org.time_zone), id, orgId).run();
     return c.json(await fu(c.env, orgId, id));
   });
 
@@ -280,17 +289,18 @@ export function createApp(mode: AppMode) {
 
   /* ---------- Live edits ---------- */
   app.get('/api/live', async (c) => c.json(await edits.liveSummary(c.env, c.get('orgId'))));
-  app.patch('/api/attendance/:id', async (c) => { const { mark } = await c.req.json<{ mark: Mark }>(); return c.json(await edits.editAttendance(c.env, c.get('orgId'), Number(c.req.param('id')), mark)); });
-  app.patch('/api/sessions/:id/attendance', async (c) => { const b = await c.req.json<{ kid_id: number; mark: Mark }>(); return c.json(await edits.addAttendance(c.env, c.get('orgId'), Number(c.req.param('id')), Number(b.kid_id), b.mark)); });
-  app.patch('/api/kids/:id', async (c) => c.json(await edits.editKid(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json())));
-  app.patch('/api/families/:id', async (c) => c.json(await edits.editFamily(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json())));
+  app.patch('/api/attendance/:id', async (c) => { const { mark } = await c.req.json<{ mark: Mark }>(); return c.json(await edits.editAttendance(c.env, c.get('orgId'), Number(c.req.param('id')), mark, staffDisplayName(c, mode))); });
+  app.patch('/api/sessions/:id/attendance', async (c) => { const b = await c.req.json<{ kid_id: number; mark: Mark }>(); return c.json(await edits.addAttendance(c.env, c.get('orgId'), Number(c.req.param('id')), Number(b.kid_id), b.mark, staffDisplayName(c, mode))); });
+  app.patch('/api/kids/:id', async (c) => c.json(await edits.editKid(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json(), staffDisplayName(c, mode))));
+  app.patch('/api/families/:id', async (c) => c.json(await edits.editFamily(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json(), staffDisplayName(c, mode))));
 
   /* ---------- Report ---------- */
-  app.get('/api/report', async (c) => {
-    const q = c.req.query('quarter') || 'FY27Q1';
-    if (q !== 'FY27Q1') throw new HttpError(404, 'no_quarter', 'Only Q1 FY2027 is in AttendClear. Earlier quarters were kept in spreadsheets.');
-    return c.json(await views.report(c.env, c.get('orgId')));
+  const periodQuery = (c: Context<App>): views.PeriodQuery => ({
+    quarter: c.req.query('quarter'),
+    start: c.req.query('start'),
+    end: c.req.query('end'),
   });
+  app.get('/api/report', async (c) => c.json(await views.report(c.env, c.get('orgId'), periodQuery(c))));
   app.get('/api/report/evidence/:ref', async (c) => {
     const orgId = c.get('orgId');
     const ref = decodeURIComponent(c.req.param('ref'));
@@ -304,13 +314,20 @@ export function createApp(mode: AppMode) {
         sessions: [{ session_id: id, held_at: s.held_at, site: s.site, program: s.program, facilitator: s.fac, present: p, absent: a, unclear: u, rate: p + a ? Math.round((p / (p + a)) * 1000) / 10 : null, photo_url: s.photo_url }],
         records: rows.map((r) => ({ session_id: id, held_at: s.held_at, site: s.site, row_index: r.row_index, raw_text: r.raw_text, mark: r.mark, kid_name: r.first_name ? `${r.first_name} ${r.last_name}` : null, probability: r.match_probability, photo_url: s.photo_url, bbox: r.bbox ? JSON.parse(r.bbox) : null, confirmed_at: r.confirmed_at })) });
     }
-    return c.json(await views.evidence(c.env, orgId, ref));
+    return c.json(await views.evidence(c.env, orgId, ref, periodQuery(c)));
   });
   app.post('/api/report/snapshot', async (c) => {
     const orgId = c.get('orgId');
-    const r = await views.report(c.env, orgId);
-    const built = nowISO(c.env);
-    const ins = await c.env.DB.prepare(`INSERT INTO report_snapshots (org_id, quarter_label, period_start, period_end, json, built_at) VALUES (?, 'FY27Q1', ?, ?, ?, ?)`).bind(orgId, r.period.start, r.period.end, JSON.stringify(r), built).run();
+    const org = await getOrg(c.env, orgId);
+    const body = await c.req.json<views.PeriodQuery>().catch(() => ({} as views.PeriodQuery));
+    const q: views.PeriodQuery = {
+      quarter: body.quarter ?? c.req.query('quarter'),
+      start: body.start ?? c.req.query('start'),
+      end: body.end ?? c.req.query('end'),
+    };
+    const r = await views.report(c.env, orgId, q);
+    const built = nowISO(c.env, org.time_zone);
+    const ins = await c.env.DB.prepare(`INSERT INTO report_snapshots (org_id, quarter_label, period_start, period_end, json, built_at) VALUES (?, ?, ?, ?, ?, ?)`).bind(orgId, r.quarter, r.period.start, r.period.end, JSON.stringify(r), built).run();
     return c.json({ id: Number(ins.meta.last_row_id), built_at: built });
   });
 
@@ -321,7 +338,11 @@ export function createApp(mode: AppMode) {
     const f = await integrations.exportFile(c.env, c.get('orgId'), c.req.param('name'));
     return c.body(f.body, 200, { 'Content-Type': `${f.type}; charset=utf-8`, 'Content-Disposition': `attachment; filename="${f.filename}"` });
   });
-  app.get('/api/calendar.ics', async (c) => c.body(await integrations.calendar(c.env, c.get('orgId')), 200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'attachment; filename="attendclear-sessions.ics"' }));
+  app.get('/api/calendar.ics', async (c) => {
+    const org = await getOrg(c.env, c.get('orgId'));
+    const name = isDemo(c.env) ? 'tidepath-sessions.ics' : `${org.slug}-sessions.ics`;
+    return c.body(await integrations.calendar(c.env, c.get('orgId')), 200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
+  });
 
   /* ---------- Demo-only routes (absent in product mode) ---------- */
   if (mode === 'demo') {
@@ -356,6 +377,7 @@ export function createApp(mode: AppMode) {
   /* ---------- About & health ---------- */
   app.get('/api/about', async (c) => {
     const orgId = c.get('orgId');
+    const org = await getOrg(c.env, orgId);
     const ai = (await c.env.DB.prepare(`SELECT COUNT(*) n, COALESCE(SUM(cost_usd),0) usd FROM ai_calls WHERE org_id=?`).bind(orgId).first()) as Record<string, number> | null;
     const counts = (await c.env.DB.prepare(`SELECT
       (SELECT COUNT(*) FROM kids WHERE org_id=? AND program!='counseling') kids,
@@ -365,9 +387,9 @@ export function createApp(mode: AppMode) {
       (SELECT COUNT(*) FROM attendance WHERE org_id=?) attendance_lines,
       (SELECT COUNT(*) FROM aliases WHERE org_id=?) spellings,
       (SELECT COUNT(*) FROM messages WHERE org_id=?) messages`).bind(orgId, orgId, orgId, orgId, orgId, orgId, orgId).first()) as Record<string, number>;
-    return c.json({ models: { vision: c.env.VISION_MODEL, vision_fallback: c.env.VISION_FALLBACK_MODEL, decisions: c.env.DECISIONS_MODEL, drafting: c.env.DRAFT_MODEL }, ai_gateway: c.env.AI_GATEWAY_ID, ai_spend_usd: Math.round((ai?.usd ?? 0) * 10000) / 10000, ai_calls: ai?.n ?? 0, counts, today: c.env.DEMO_TODAY, repo: 'https://github.com/TheAIMogul/AttendClear' });
+    return c.json({ models: { vision: c.env.VISION_MODEL, vision_fallback: c.env.VISION_FALLBACK_MODEL, decisions: c.env.DECISIONS_MODEL, drafting: c.env.DRAFT_MODEL }, ai_gateway: c.env.AI_GATEWAY_ID, ai_spend_usd: Math.round((ai?.usd ?? 0) * 10000) / 10000, ai_calls: ai?.n ?? 0, counts, today: todayISO(c.env, org.time_zone), repo: 'https://github.com/TheAIMogul/AttendClear' });
   });
-  app.get('/api/health', (c) => c.json({ ok: true, mode, today: c.env.DEMO_TODAY }));
+  app.get('/api/health', (c) => c.json({ ok: true, mode, today: todayISO(c.env) }));
   app.all('/api/*', (c) => c.json({ error: { code: 'not_found', message: 'No such endpoint.' } }, 404));
 
   return app;
@@ -381,21 +403,34 @@ export default {
     return (isDemo(env) ? demoApp : productApp).fetch(request, env, ctx);
   },
   async scheduled(e: ScheduledController, env: Env, ctx: ExecutionContext) {
-    // Every 5 minutes (demo mode only): if the demo data was changed more than an hour ago, put it back to the starting data.
-    if (e.cron !== '0 11 * * *') {
-      if (!isDemo(env)) return;
+    // Demo mode: 5-min auto-reset + daily 6am Miami refresh
+    if (isDemo(env)) {
+      if (e.cron !== '0 11 * * *') {
+        ctx.waitUntil((async () => {
+          const due = await env.DB.prepare(`SELECT 1 FROM demo_state WHERE id = 1 AND changed_at IS NOT NULL AND changed_at <= datetime('now', ?)`).bind(RESET_AFTER).first();
+          if (due) await resetDemo(env);
+        })());
+        return;
+      }
       ctx.waitUntil((async () => {
-        const due = await env.DB.prepare(`SELECT 1 FROM demo_state WHERE id = 1 AND changed_at IS NOT NULL AND changed_at <= datetime('now', ?)`).bind(RESET_AFTER).first();
-        if (due) await resetDemo(env);
+        await pruneRateLimits(env.DB);
+        await messaging.nudgeStale(env, auth.DEMO_ORG_ID);
+        const ids = ((await env.DB.prepare(`SELECT id FROM kids WHERE org_id=? AND status!='exited' AND program!='counseling'`).bind(auth.DEMO_ORG_ID).all()).results as { id: number }[]).map((r) => r.id);
+        if (ids.length) await refreshFollowups(env, auth.DEMO_ORG_ID, ids, { draft: true });
       })());
       return;
     }
-    // 6am Miami: prune old rate limits & auth tokens, then re-score active kids per org
+
+    // Product mode (hourly cron): prune daily at 11:00 UTC and refresh each org at 6am in its own time zone
     ctx.waitUntil((async () => {
-      await pruneRateLimits(env.DB);
-      await auth.pruneAuth(env.DB);
-      const orgs = (await env.DB.prepare(`SELECT id FROM organizations`).all()).results as { id: number }[];
+      const now = new Date();
+      if (now.getUTCHours() === 11) {
+        await pruneRateLimits(env.DB);
+        await auth.pruneAuth(env.DB);
+      }
+      const orgs = (await env.DB.prepare(`SELECT id, time_zone FROM organizations`).all()).results as { id: number; time_zone: string | null }[];
       for (const org of orgs) {
+        if (localHour(org.time_zone || 'America/New_York', now) !== 6) continue;
         await messaging.nudgeStale(env, org.id);
         const ids = ((await env.DB.prepare(`SELECT id FROM kids WHERE org_id=? AND status!='exited' AND program!='counseling'`).bind(org.id).all()).results as { id: number }[]).map((r) => r.id);
         if (ids.length) await refreshFollowups(env, org.id, ids, { draft: true });
