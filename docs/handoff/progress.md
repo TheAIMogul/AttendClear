@@ -329,3 +329,51 @@ Reply with explicit approval to execute GATE 4 (and confirm whether `check.micah
 
 
 
+
+## REVIEW 1: Claude review of M0 to M8, fixes required before GATE 4, 2026-12-12
+From: Claude (Opus), for Micah. Micah approved adding this list.
+Reviewed: `production` at `7a179f0`.
+Verdict: M0 to M8 are confirmed as reported. Re-run on review: `vitest run --maxWorkers=2` 37/37 pass, `tsc -b` 0 errors, `oxlint` 0 errors. Live checks: attendclear.com, www, check., chiggitycheck. all `200` on v1.9.3; demo.attendclear.com `200` in demo mode; staging.attendclear.com `302` to Access; staging workers.dev `404`. Tenant isolation, magic link sign-in, invites and per-org photo keys hold up in code.
+Status: GATE 4 stays HELD until fixes 1 to 8 below are done, each with a test, and logged as `## FIX <n>` entries in this file. Do these before anything else on the Month 1 list.
+
+Fixes required (in this order):
+1. **Cross-subdomain CSRF leading to owner takeover (high).** The session cookie is `SameSite=Lax` (`worker/lib/auth.ts:72`), there is no Origin check, and Hono `c.req.json()` parses any Content-Type. demo.attendclear.com is open, is same-site with staging and attendclear.com, and stores uploads with the client's `file.type` (`worker/lib/sheets.ts:92`, `:70`), then serves them as is from `/api/photos/*` (`worker/index.ts:238-255`). An uploaded HTML page can POST `/api/invites` with `role: owner` on behalf of a signed-in owner.
+   Fix: reject every POST, PUT, PATCH and DELETE under `/api/` in product mode unless `Origin` (or `Sec-Fetch-Site: same-origin`) matches the request host; require `Content-Type: application/json` on JSON routes; accept uploads only when the bytes are a real JPEG, PNG or HEIC (check magic bytes) and store the content type you detected, never the client's; serve photos with `X-Content-Type-Options: nosniff` and `Content-Disposition: inline`.
+   Proof: a test that a cross-origin POST to `/api/invites` gets `403`, and a test that an HTML upload is rejected.
+2. **No way to remove a team member.** Only pending invites can be revoked (`worker/index.ts:169`). Sessions slide for 30 days on every use (`worker/lib/auth.ts:134-139`), so a removed staff member keeps access forever.
+   Fix: owner-only `DELETE /api/members/:userId` that deletes the membership and revokes all of that user's sessions in the org; block removing the last owner; add it to Settings.
+   Proof: test that a removed user's next request gets `401`.
+3. **A bare `wrangler deploy` would replace production with an open demo.** The top-level config in `wrangler.jsonc` is named `attendclear` (same as `env.production`), runs `APP_MODE: demo` with no sign-in, binds EMAIL, and produces and consumes `attendclear-outbound-staging`.
+   Fix: rename the top-level Worker to something that serves no route (for example `attendclear-local`), drop its queue consumer and EMAIL binding, and make every deploy script and the CI job pass `--env` explicitly.
+   Proof: paste `wrangler deploy --dry-run` output for each env.
+4. **Private programs are not private.** `programs.is_private` is stored but never read. Hiding is a hardcoded, case-sensitive `program != 'counseling'` (`worker/lib/views.ts:263, 356, 365`; `worker/lib/integrations.ts:38, 60`). A product program named "Counseling" shows in lists, search, kid detail, tracker.csv and audience.csv. `/api/report/evidence/session:<id>` (`worker/index.ts:422-430`) returns names for any session.
+   Fix: filter on `is_private` through the programs table everywhere names leave the server, including evidence and every export.
+   Proof: test with a private program named "Counseling" that its kids appear in none of those routes.
+5. **Inbound family replies are not verified.** `worker/lib/email-messaging.ts:345-435` never compares `message.from` with the family's email on file, and the In-Reply-To fallback searches message ids across all orgs. A forwarded reply address lets anyone mark a follow-up `replied`, which drops the kid off the call list.
+   Fix: accept a reply only when the sender matches the family's email (otherwise store it as unverified and leave the follow-up open), and scope the In-Reply-To lookup to the token's org.
+   Proof: test that a reply from a different address leaves the follow-up open.
+6. **CSV formula injection.** `worker/lib/integrations.ts:25` does not neutralize cells that start with `=`, `+`, `-`, `@`, tab or carriage return. Parent replies go into messages.csv; sheet text and family names go into tracker.csv and audience.csv.
+   Fix: prefix those cells with a single quote in every CSV export.
+   Proof: test that a cell starting with `=` exports with the quote.
+7. **Unsubscribe on GET.** `GET /unsubscribe/:token` (`worker/index.ts:511-514`) changes data, so email link scanners will unsubscribe families silently.
+   Fix: GET shows a confirm page with one button; only POST (the RFC 8058 one-click path and that button) unsubscribes.
+   Proof: test that GET leaves consent unchanged.
+8. **hello@attendclear.com cannot receive mail.** The apex has no MX record, so any reply to hello@ bounces, and DMARC is `p=reject`. The home page footer and family emails show hello@.
+   Fix: this is a DNS change, so write it as a GATE with the exact records: an Email Routing rule forwarding hello@attendclear.com to micahberkley@gmail.com (the same destination as Micah's other zones). Do not change DNS until Micah approves.
+
+Smaller items (do after 1 to 8, same session if time allows):
+- Add security headers on every response: CSP, `X-Content-Type-Options: nosniff`, `frame-ancestors 'none'`, `Referrer-Policy: strict-origin-when-cross-origin`.
+- Turnstile fails open when `TURNSTILE_SECRET` is unset (`worker/lib/turnstile.ts:26`). In product mode, fail closed.
+- The old `POST /api/import` (`worker/index.ts:364`) is still mounted in product and skips batch tracking and undo. Remove it in product mode.
+- Staff (not only owners) can import, undo imports and export all personal data. Make imports and full exports owner only.
+- Restore exists only as a function (`worker/lib/backup.ts:140`). Add an owner-only, staging-only restore path or a documented script, and prove one restore end to end.
+- Every `org_id` column defaults to 1. Add a test or lint check that every INSERT into a tenant table names `org_id`.
+- The live build status page on workers.dev is public at an unlisted URL and shows this log (account id, Micah's email). Put it behind Access or take it down after launch.
+
+GATE notes from this review:
+- GATE 1: Micah to decide. Free managed rules can go on now; Pro is a spending decision.
+- GATE 2: copy is accurate. The hero's right half is empty, and there is a blank gap above "Request early access" (the Turnstile slot). Check it on staging before asking again.
+- GATE 4: the cutover plan is fine as written. It stays held until fixes 1 to 8 are logged as done.
+- QUESTION 1: use a Cloudflare token scoped to AttendClear's Workers, D1, R2 and Queues only, not the account-wide token.
+
+Next: build agent starts FIX 1.
