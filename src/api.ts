@@ -5,6 +5,9 @@ import type {
   ReportResponse, EvidenceResponse, Integration, SearchResult, AboutResponse,
   ScenarioResult, EditResponse, LiveSummary, Mark,
   AuthMeResponse, AuthSessionResponse, InvitePreviewResponse, InviteRole, TeamInvite, TeamResponse,
+  OrgSettingsResponse, UpdateOrgSettingsRequest, ProgramItem, SiteItem,
+  ColumnMapping, ImportPreviewResponse, ImportCommitResponse, ImportBatch, ImportUndoResponse,
+  CreateKidRequest, CreateKidResponse, ExitKidRequest,
 } from '../shared/types'
 
 export class ApiError extends Error {
@@ -106,9 +109,9 @@ export const api = {
   // live edits: every edit answers with what else changed across the app
   live: () => get<LiveSummary>('/api/live'),
   patchAttendance: (attendanceId: number, mark: Mark) => req<EditResponse>('PATCH', `/api/attendance/${attendanceId}`, { mark }),
-  patchKid: (id: number, body: { first_name?: string; last_name?: string; preferred_name?: string; grade?: string; school?: string; program?: string; site?: string; status?: string }) =>
+  patchKid: (id: number, body: { first_name?: string; last_name?: string; preferred_name?: string; grade?: string; school?: string; program?: string; program_id?: number; site?: string; site_id?: number; status?: string }) =>
     req<EditResponse>('PATCH', `/api/kids/${id}`, body),
-  patchFamily: (id: number, body: { primary_contact_name?: string; relationship?: string; phone?: string; language?: Lang; neighborhood?: string }) =>
+  patchFamily: (id: number, body: { primary_contact_name?: string; household_name?: string; relationship?: string; phone?: string; email?: string; language?: Lang; neighborhood?: string }) =>
     req<EditResponse>('PATCH', `/api/families/${id}`, body),
   addToSession: (sessionId: number, kid_id: number, mark: Mark) => req<EditResponse>('PATCH', `/api/sessions/${sessionId}/attendance`, { kid_id, mark }),
 
@@ -122,6 +125,24 @@ export const api = {
   revokeInvite: (id: number) => req<{ ok: true }>('DELETE', `/api/invites/${id}`),
   previewInvite: (token: string) => get<InvitePreviewResponse>(`/api/invites/preview${qs({ token })}`),
   acceptInvite: (body: { token: string; name?: string }) => post<AuthSessionResponse>('/api/invites/accept', body),
+
+  // M4: org settings, programs & sites
+  orgSettings: () => get<OrgSettingsResponse>('/api/org/settings'),
+  updateOrgSettings: (body: UpdateOrgSettingsRequest) => req<OrgSettingsResponse>('PATCH', '/api/org/settings', body),
+  createProgram: (body: { name: string; is_private?: boolean }) => post<ProgramItem>('/api/org/programs', body),
+  updateProgram: (id: number, body: { name?: string; is_private?: boolean; archived?: boolean }) => req<ProgramItem>('PATCH', `/api/org/programs/${id}`, body),
+  createSite: (body: { name: string; short_name?: string }) => post<SiteItem>('/api/org/sites', body),
+  updateSite: (id: number, body: { name?: string; short_name?: string | null; archived?: boolean }) => req<SiteItem>('PATCH', `/api/org/sites/${id}`, body),
+
+  // M4: CSV import with preview, duplicate detection & 24h undo
+  previewImport: (body: { csv_text: string; filename?: string; mapping?: ColumnMapping }) => post<ImportPreviewResponse>('/api/imports/preview', body),
+  commitImport: (body: { csv_text: string; filename?: string; mapping: ColumnMapping; skip_rows?: number[] }) => post<ImportCommitResponse>('/api/imports/commit', body),
+  listImports: () => get<ImportBatch[]>('/api/imports'),
+  undoImport: (batchId: number) => post<ImportUndoResponse>(`/api/imports/${batchId}/undo`),
+
+  // M4: roster CRUD
+  createKid: (body: CreateKidRequest) => post<CreateKidResponse>('/api/kids', body),
+  exitKid: (id: number, body: ExitKidRequest = {}) => post<EditResponse>(`/api/kids/${id}/exit`, body),
 }
 
 export function errMsg(e: unknown): string {

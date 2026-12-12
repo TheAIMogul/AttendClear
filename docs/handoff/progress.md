@@ -114,6 +114,32 @@ Risks or surprises:
 - Automated 375px viewport verification caught a 24px horizontal overflow and left-clipping on the 5-item Report period picker caused by mobile `.rhead .segc { justify-content: center }`; switching mobile `.rhead .segc` to `max-width: 100%; overflow-x: auto; justify-content: flex-start` resolved it completely.
 Next: M4 (onboarding setup wizard, Settings, programs/sites/schedules, CSV column-matching import with duplicate preview and 24-hour undo, and roster add/edit/exit controls).
 
+## M4: Setup: programs, sites, roster import, DONE, 2026-12-12
+Commit: v2.0.0-alpha.4 on production (pushed: yes)
+Built:
+- Added migration `migrations/0007_programs_sites_imports.sql` adding `organizations.setup_completed_at`, `programs`, `sites`, `import_batches`, `import_batch_items`, Org 1 seeds, and an FK-safe child-first rebuild of `kids` and `sessions` removing the 3-value `CHECK (program IN ...)` constraint and backfilling `program_id` and `site_id`.
+- Added data-driven `shared/languages.ts` (`SUPPORTED_LANGUAGES`), widened `Program` to `string` in `shared/types.ts`, and added org settings, programs/sites, CSV import preview/commit/list/undo, and roster CRUD types and methods in `shared/types.ts` and `src/api.ts`.
+- Implemented org settings, setup completion, and custom programs/sites CRUD (`GET/PATCH /api/org/settings`, `POST/PATCH /api/org/programs(/:id)`, `POST/PATCH /api/org/sites(/:id)`) in `worker/lib/org.ts` with owner-only `403` enforcement, IANA time zone validation, cross-org `404`, and `setup_completed_at` exposed in `/api/auth/me`.
+- Implemented RFC-4180 CSV roster import in `worker/lib/imports.ts` (`POST /api/imports/preview`, `POST /api/imports/commit`, `GET /api/imports`, `POST /api/imports/:id/undo`): auto-matches messy headers (`Parent / Guardian`, `Program Name`, `Site Location`, `Gr`, etc.), runs deterministic duplicate detection (zero OpenAI calls during preview, checks DB + in-batch families/kids via email, phone digits, `nameScore`, accents, nicknames, with a conflicting-contact guard preventing false family merges), flags missing guardian emails, auto-creates custom programs/sites, tracks imported records in `import_batch_items`, and supports FK-safe 24-hour undo.
+- Implemented roster CRUD in `worker/lib/roster.ts` and `worker/lib/edits.ts` (`POST /api/kids`, `POST /api/kids/:id/exit`, extended `PATCH /api/kids/:id` with `program_id`/`site_id`/status history) keeping all soft-exit history in `kid_status_history` and filtering school-change views to actual school changes.
+- Built M4 product-mode screens (`src/pages/Setup.tsx` 4-step owner setup wizard, `src/pages/Settings.tsx`, `src/pages/RosterImport.tsx` 4-step CSV wizard + 24h undo) and updated `People.tsx` (dynamic org program/site pills, Add a kid modal), `KidProfile.tsx` (edit & soft-exit modals), `FamilyDetail.tsx` (inline household/email/language editing), `App.tsx`, `AppContext.tsx`, `Chrome.tsx`, and `styles.css`.
+Proof:
+- `npm run lint`: 0 errors (36 warnings across 82 files).
+- `npm run typecheck` (`tsc -b`) and `npx tsc -p test/tsconfig.json --noEmit`: passed cleanly.
+- `npm test` (`vitest run --maxWorkers=2`): 7 test files passed, 22/22 tests passed in 11.06s:
+  - `test/setup-and-roster.test.ts` (3 tests): setup completion, org settings, custom programs/sites CRUD (`403` staff, `400` invalid TZ); 40-row messy CSV (mixed headers, quoted `"Ramírez, Mateo"`, accents, nicknames `Josh Molina` -> `Joshua Molina`, 6 sibling pairs, 4 duplicate kids, 6 missing emails) preview -> commit (36 kids, 30 families) -> 24-hour undo (removed all 36 kids & 30 families) -> replay undo `400`; add kid (`Robotics Club`) & soft-exit preserving `kid_status_history` with zero bogus school-change alerts.
+  - `test/isolation.test.ts` (4 tests): expanded to 25 Org B single-resource routes -> `404` for Org A (including `PATCH /api/org/programs/:id`, `PATCH /api/org/sites/:id`, `POST /api/imports/:id/undo`, `POST /api/kids/:id/exit`).
+  - `test/auth.test.ts` (4), `test/clock-and-report.test.ts` (3), `test/modes.test.ts` (3), `test/matching.test.ts` (4), `test/report.test.ts` (1): all passed.
+- E2E + visual QA (`@qa-verifier`): 30 screenshots captured and visually verified at 1440px and 375px wide under `reports/checkpoints/M4/*-{1440,375}.png` (zero console/page errors, zero failed requests, zero horizontal overflow, zero Fraunces/Tidepath/Marisol/NaN; 5 defects caught in first pass and confirmed fixed on re-shoot).
+- Staging migration and deploy: `npm run db:staging` applied `0007_programs_sites_imports.sql` (75 commands in 26.33ms, ✅) to `attendclear-staging` (`9f2e1085-3d6a-430b-ae6f-ebd1e4dada2a`); `npm run deploy:staging` deployed `attendclear-staging` Version ID `f3f1850f-f03b-497f-9f95-7124f0c3e4f5`.
+- Live checks: `https://staging.attendclear.com` -> `HTTP/2 302` to Cloudflare Access; `https://demo.attendclear.com` -> `200` untouched; `https://attendclear.com` -> `200` untouched.
+Not done / deferred:
+- Printable attendance sheets with QR codes, durable Cloudflare Workflows sheet-reading pipeline, blur/crop retake checks, and manual tap-to-take-attendance are scoped for M5.
+Risks or surprises:
+- Automated QA caught that `kid_status_history` exit rows (where `from_school === to_school`) surfaced as bogus school-change notices and that fuzzy guardian name matching could merge distinct guardians if conflicting emails/phones were not checked; both were fixed with regression tests in `test/setup-and-roster.test.ts`.
+Next: M5 (Cloudflare Workflows sheet-read pipeline, printable sheets with QR codes, phone camera blur/retake UX, manual tap attendance, and PWA manifest).
+
+
 
 
 

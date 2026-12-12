@@ -43,6 +43,9 @@ describe('multi-tenant isolation wall (Org A vs Org B)', () => {
   let bAttendanceId: number;
   let bFollowupId: number;
   let bInviteId: number;
+  let bProgramId: number;
+  let bSiteId: number;
+  let bImportBatchId: number;
   let bPhotoKey: string;
 
   beforeAll(async () => {
@@ -137,6 +140,22 @@ describe('multi-tenant isolation wall (Org A vs Org B)', () => {
        VALUES (?, ?, 'pending-b@beta.test', 'staff', ?, ?, ?)`,
     ).bind(await hashToken(randomToken()), orgB, bOwner.userId, now + 86400, now).run();
     bInviteId = Number(inv.meta.last_row_id);
+
+    const prog = await baseEnv.DB.prepare(
+      `INSERT INTO programs (org_id, slug, name) VALUES (?, 'secretb-club', 'SecretB Club')`,
+    ).bind(orgB).run();
+    bProgramId = Number(prog.meta.last_row_id);
+
+    const site = await baseEnv.DB.prepare(
+      `INSERT INTO sites (org_id, name, short_name) VALUES (?, 'SecretB Center', 'SecretB')`,
+    ).bind(orgB).run();
+    bSiteId = Number(site.meta.last_row_id);
+
+    const batch = await baseEnv.DB.prepare(
+      `INSERT INTO import_batches (org_id, created_by_user_id, filename, rows_total, undo_expires_at)
+       VALUES (?, ?, 'secretb.csv', 1, ?)`,
+    ).bind(orgB, bOwner.userId, now + 86400).run();
+    bImportBatchId = Number(batch.meta.last_row_id);
   });
 
   it('rejects signed-out requests with 401 across protected API routes and photos', async () => {
@@ -153,7 +172,9 @@ describe('multi-tenant isolation wall (Org A vs Org B)', () => {
       ['GET', '/api/live'],
       ['GET', '/api/about'],
       ['GET', '/api/org/team'],
+      ['GET', '/api/org/settings'],
       ['POST', '/api/invites'],
+      ['GET', '/api/imports'],
       ['GET', '/api/export/tracker.csv'],
       ['GET', '/api/calendar.ics'],
       ['GET', `/api/photos/${bPhotoKey}`],
@@ -169,6 +190,7 @@ describe('multi-tenant isolation wall (Org A vs Org B)', () => {
     const routes: { name: string; method: string; path: string; body?: unknown }[] = [
       { name: 'GET kid', method: 'GET', path: `/api/kids/${bKidId}` },
       { name: 'PATCH kid', method: 'PATCH', path: `/api/kids/${bKidId}`, body: { grade: '8th' } },
+      { name: 'POST kid exit', method: 'POST', path: `/api/kids/${bKidId}/exit`, body: { note: 'hijack' } },
       { name: 'GET family', method: 'GET', path: `/api/families/${bFamilyId}` },
       { name: 'PATCH family', method: 'PATCH', path: `/api/families/${bFamilyId}`, body: { phone: '555-0000' } },
       { name: 'GET mentor', method: 'GET', path: `/api/mentors/${bMentorId}` },
@@ -188,6 +210,9 @@ describe('multi-tenant isolation wall (Org A vs Org B)', () => {
       { name: 'GET other org R2 photo', method: 'GET', path: `/api/photos/${bPhotoKey}` },
       { name: 'GET path traversal R2 photo', method: 'GET', path: `/api/photos/org/${orgA}/../${orgB}/uploads/test.jpg` },
       { name: 'DELETE other org invite', method: 'DELETE', path: `/api/invites/${bInviteId}` },
+      { name: 'PATCH other org program', method: 'PATCH', path: `/api/org/programs/${bProgramId}`, body: { name: 'Hijack' } },
+      { name: 'PATCH other org site', method: 'PATCH', path: `/api/org/sites/${bSiteId}`, body: { name: 'Hijack' } },
+      { name: 'POST undo other org import', method: 'POST', path: `/api/imports/${bImportBatchId}/undo` },
     ];
 
     for (const tc of routes) {

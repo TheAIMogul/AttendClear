@@ -15,7 +15,7 @@ export async function liveSummary(env: Env, orgId: number): Promise<LiveSummary>
   const r = await report(env, orgId);
   const al = (await env.DB.prepare(`SELECT COUNT(*) n FROM aliases WHERE org_id=? AND source!='record'`).bind(orgId).first()) as Row;
   const sc = (await env.DB.prepare(`SELECT COUNT(*) n FROM signups WHERE org_id=?`).bind(orgId).first()) as Row;
-  const ls = (await env.DB.prepare(`SELECT s.*, f.household_name FROM signups s LEFT JOIN families f ON f.id=s.family_id AND f.org_id=s.org_id WHERE s.org_id=? ORDER BY s.id DESC LIMIT 1`).bind(orgId).first()) as Row | null;
+  const ls = (await env.DB.prepare(`SELECT s.*, f.household_name FROM signups s LEFT JOIN families f ON f.id=s.family_id AND f.org_id=s.org_id WHERE s.org_id=? AND s.source NOT IN ('csv import','spreadsheet import') ORDER BY s.id DESC LIMIT 1`).bind(orgId).first()) as Row | null;
   let last: LiveSummary['last_signup'] = null;
   if (ls) {
     const j = JSON.parse(ls.raw_json);
@@ -98,7 +98,23 @@ export async function addAttendance(env: Env, orgId: number, sessionId: number, 
 export async function editKid(env: Env, orgId: number, kidId: number, body: Record<string, unknown>, staffName?: string): Promise<EditResponse> {
   const t0 = Date.now();
   const allowed = ['first_name', 'last_name', 'preferred_name', 'grade', 'school', 'program', 'site', 'status'];
-  const sets = Object.entries(body).filter(([k, v]) => allowed.includes(k) && typeof v === 'string');
+  const sets: [string, unknown][] = Object.entries(body)
+    .filter(([k, v]) => allowed.includes(k) && typeof v === 'string')
+    .map(([k, v]) => [k, String(v).trim()]);
+
+  if (body.program_id !== undefined && body.program_id !== null) {
+    const p = await env.DB.prepare(`SELECT id, name FROM programs WHERE id = ? AND org_id = ?`).bind(Number(body.program_id), orgId).first<{ id: number; name: string }>();
+    if (!p) throw new HttpError(404, 'no_program', 'No such program.');
+    sets.push(['program_id', p.id]);
+    if (!sets.some(([c]) => c === 'program')) sets.push(['program', p.name]);
+  }
+  if (body.site_id !== undefined && body.site_id !== null) {
+    const st = await env.DB.prepare(`SELECT id, name FROM sites WHERE id = ? AND org_id = ?`).bind(Number(body.site_id), orgId).first<{ id: number; name: string }>();
+    if (!st) throw new HttpError(404, 'no_site', 'No such site.');
+    sets.push(['site_id', st.id]);
+    if (!sets.some(([c]) => c === 'site')) sets.push(['site', st.name]);
+  }
+
   if (!sets.length) throw new HttpError(400, 'fields', 'Nothing to change.');
   const org = await getOrg(env, orgId);
   const today = todayISO(env, org.time_zone);
@@ -109,10 +125,16 @@ export async function editKid(env: Env, orgId: number, kidId: number, body: Reco
   const kb = new Map([[kidId, await kidSnapshot(env, orgId, kidId, q.start, q.end)]]);
   const actor = staffName?.trim() || (isDemo(env) ? env.STAFF_NAME : 'Staff');
   const now = nowISO(env, org.time_zone);
-  await env.DB.prepare(`UPDATE kids SET ${sets.map(([c]) => `${c}=?`).join(', ')} WHERE id=? AND org_id=?`).bind(...sets.map(([, v]) => String(v).trim()), kidId, orgId).run();
+  await env.DB.prepare(`UPDATE kids SET ${sets.map(([c]) => `${c}=?`).join(', ')} WHERE id=? AND org_id=?`).bind(...sets.map(([, v]) => v), kidId, orgId).run();
   const nk = (await env.DB.prepare(`SELECT * FROM kids WHERE id=? AND org_id=?`).bind(kidId, orgId).first()) as Row;
-  if (nk.school !== k.school) await env.DB.prepare(`INSERT INTO kid_status_history (org_id, kid_id, from_status, to_status, from_school, to_school, changed_at, note) VALUES (?,?,?,?,?,?,?,?)`).bind(orgId, kidId, k.status, nk.status === 'active' ? 'changed_school' : nk.status, k.school, nk.school, today, `Changed by ${actor}`).run();
-  if (nk.school !== k.school && nk.status === 'active') await env.DB.prepare(`UPDATE kids SET status='changed_school' WHERE id=? AND org_id=?`).bind(kidId, orgId).run();
+  if (nk.school !== k.school) {
+    await env.DB.prepare(`INSERT INTO kid_status_history (org_id, kid_id, from_status, to_status, from_school, to_school, changed_at, note) VALUES (?,?,?,?,?,?,?,?)`)
+      .bind(orgId, kidId, k.status, nk.status === 'active' ? 'changed_school' : nk.status, k.school, nk.school, today, `Changed by ${actor}`).run();
+    if (nk.status === 'active') await env.DB.prepare(`UPDATE kids SET status='changed_school' WHERE id=? AND org_id=?`).bind(kidId, orgId).run();
+  } else if (nk.status !== k.status) {
+    await env.DB.prepare(`INSERT INTO kid_status_history (org_id, kid_id, from_status, to_status, from_school, to_school, changed_at, note) VALUES (?,?,?,?,?,?,?,?)`)
+      .bind(orgId, kidId, k.status, nk.status, k.school, nk.school, today, `Status changed by ${actor}`).run();
+  }
   const name = `${nk.first_name} ${nk.last_name}`;
   await env.DB.prepare(`INSERT OR IGNORE INTO aliases (org_id, entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES (?, 'kid',?,?,?,'record',1,?)`).bind(orgId, kidId, name, normalize(name), now).run();
   await refreshFollowups(env, orgId, [kidId], { staffName: actor });

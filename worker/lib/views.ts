@@ -199,7 +199,7 @@ export async function week(env: Env, orgId: number, staffName?: string): Promise
   const sheetsCaptured = (await one(env, `SELECT COUNT(*) n FROM sessions WHERE org_id=? AND program!='counseling' AND status='confirmed' AND held_at BETWEEN ? AND ?`, orgId, q.start, q.end))?.n ?? 0;
   const linkedSignups = (await one(env, `SELECT COUNT(*) n FROM signups WHERE org_id=? AND status='linked' AND received_at >= ?`, orgId, q.start))?.n ?? 0;
   const review = (await one(env, `SELECT COUNT(*) n FROM signups WHERE org_id=? AND status='review'`, orgId))?.n ?? 0;
-  const schoolChange = await one(env, `SELECT h.*, k.first_name FROM kid_status_history h JOIN kids k ON k.id=h.kid_id AND k.org_id=h.org_id WHERE h.org_id=? ORDER BY h.changed_at DESC LIMIT 1`, orgId);
+  const schoolChange = await one(env, `SELECT h.*, k.first_name FROM kid_status_history h JOIN kids k ON k.id=h.kid_id AND k.org_id=h.org_id WHERE h.org_id=? AND COALESCE(h.from_school,'') != COALESCE(h.to_school,'') AND COALESCE(h.to_school,'') != '' ORDER BY h.changed_at DESC LIMIT 1`, orgId);
   const unmatched = await one(env, `SELECT a.raw_text, s.held_at, s.id sid FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id WHERE a.org_id=? AND a.kid_id IS NULL AND a.match_method='skipped' ORDER BY s.held_at DESC LIMIT 1`, orgId);
   const unmatchedN = (await one(env, `SELECT COUNT(*) n FROM attendance WHERE org_id=? AND kid_id IS NULL AND match_method='skipped'`, orgId))?.n ?? 0;
   const checks: WeekResponse['checks'] = [];
@@ -257,7 +257,7 @@ export async function kidList(env: Env, orgId: number, q: { q?: string; program?
     }
     rows = rows.filter((r) => hit.has(r.id) || normalize(`${r.first_name} ${r.last_name} ${r.household_name} ${r.school}`).includes(n));
   }
-  if (q.program) rows = rows.filter((r) => r.program === q.program);
+  if (q.program) rows = rows.filter((r) => normalize(r.program) === normalize(q.program!));
   if (q.site) rows = rows.filter((r) => normalize(r.site).includes(normalize(q.site!)));
   if (q.flag === 'call') rows = rows.filter((r) => r.severity === 'call' || r.severity === 'urgent');
   const strips = await stripsFor(env, orgId, rows.map((r) => r.id), period);
@@ -300,7 +300,14 @@ export async function kidDetail(env: Env, orgId: number, id: number): Promise<Ki
     if (f.replied_at) history.push({ kind: 'reply', title: 'Family replied', detail: '', date: f.replied_at });
   }
   for (const c of await all(env, `SELECT * FROM contacts WHERE org_id=? AND kid_id=?`, orgId, id)) history.push({ kind: 'contact', title: c.kind === 'reply' ? 'Family replied' : 'Called the family', detail: c.body || '', date: c.happened_at });
-  for (const h of await all(env, `SELECT * FROM kid_status_history WHERE org_id=? AND kid_id=?`, orgId, id)) history.push({ kind: 'school', title: `Changed school to ${h.to_school}`, detail: h.note || '', date: h.changed_at });
+  for (const h of await all(env, `SELECT * FROM kid_status_history WHERE org_id=? AND kid_id=?`, orgId, id)) {
+    const title = h.to_status === 'exited'
+      ? 'Exited program'
+      : h.to_school && h.to_school !== h.from_school
+        ? `Changed school to ${h.to_school}`
+        : `Status updated to ${h.to_status}`;
+    history.push({ kind: 'school', title, detail: h.note || '', date: h.changed_at });
+  }
   for (const m of await all(env, `SELECT x.*, m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id AND m.org_id=x.org_id WHERE x.org_id=? AND x.kid_id=?`, orgId, id)) {
     history.push({ kind: 'match', title: `Matched with mentor ${m.full_name}`, detail: m.ended_at ? `Until ${md(m.ended_at)}` : '', date: m.started_at });
   }
@@ -317,7 +324,7 @@ export async function kidDetail(env: Env, orgId: number, id: number): Promise<Ki
     history,
     sessions: sess.map((s) => ({ attendance_id: s.id, session_id: s.session_id, held_at: s.held_at, site: s.site, program: s.program, row_index: s.row_index, raw_text: s.raw_text, mark: s.mark, probability: s.match_probability, photo_url: s.photo_url, bbox: parseBox(s.bbox) })),
     followup_id: fu?.id ?? null, followup_status: fu?.status ?? null,
-    school_history: (await all(env, `SELECT * FROM kid_status_history WHERE org_id=? AND kid_id=?`, orgId, id)).map((h) => ({ from_school: h.from_school, to_school: h.to_school, changed_at: h.changed_at, note: h.note })),
+    school_history: (await all(env, `SELECT * FROM kid_status_history WHERE org_id=? AND kid_id=? AND COALESCE(from_school,'') != COALESCE(to_school,'') AND COALESCE(to_school,'') != ''`, orgId, id)).map((h) => ({ from_school: h.from_school, to_school: h.to_school, changed_at: h.changed_at, note: h.note })),
   };
 }
 
@@ -355,7 +362,7 @@ export async function familyDetail(env: Env, orgId: number, id: number): Promise
     if (g && !sources.some((x) => normalize(x.raw_text) === normalize(g))) sources.push({ kind: 'form', label: firstSignup.source === 'webform' ? 'Sign-up form' : `Sign-up (${firstSignup.source})`, date: firstSignup.received_at, raw_text: g, probability: null, first: false, photo_url: null, bbox: null });
   }
   if (sources.length) { sources.sort((a, b) => a.date.localeCompare(b.date)); sources[0].first = true; }
-  const changes = await all(env, `SELECT h.*, k.first_name, k.last_name FROM kid_status_history h JOIN kids k ON k.id=h.kid_id AND k.org_id=h.org_id WHERE h.org_id=? AND k.family_id=?`, orgId, id);
+  const changes = await all(env, `SELECT h.*, k.first_name, k.last_name FROM kid_status_history h JOIN kids k ON k.id=h.kid_id AND k.org_id=h.org_id WHERE h.org_id=? AND k.family_id=? AND COALESCE(h.from_school,'') != COALESCE(h.to_school,'') AND COALESCE(h.to_school,'') != ''`, orgId, id);
   const fus = await all(env, `SELECT fu.*, k.first_name FROM followups fu JOIN kids k ON k.id=fu.kid_id AND k.org_id=fu.org_id WHERE fu.org_id=? AND fu.family_id=? ORDER BY fu.created_at DESC`, orgId, id);
   const contacts = await all(env, `SELECT * FROM contacts WHERE org_id=? AND family_id=? ORDER BY happened_at DESC`, orgId, id);
   return {

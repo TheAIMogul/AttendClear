@@ -38,7 +38,7 @@ interface Ctx {
 const DEMO_AUTH: AuthState = {
   status: 'signed_in',
   user: { id: 0, email: 'demo@attendclear.com', name: 'Marisol' },
-  org: { id: 1, name: 'Tidepath Family Alliance' },
+  org: { id: 1, name: 'Tidepath Family Alliance', setup_completed_at: '2026-09-23' },
   role: 'owner',
 }
 
@@ -185,7 +185,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             <span className="sn-dot" />
             <div className="sn-body">
               <div className="sn-k">New sign-up · just now</div>
-              <div className="sn-t">{note.kid || 'A new kid'} <span>from {note.guardian}</span></div>
+              <div className="sn-t">{note.kid || 'A new kid'}{note.guardian ? <> <span>from {note.guardian}</span></> : null}</div>
               <div className="sn-s">{note.status === 'linked' ? `Linked to the ${note.matched_to ?? 'existing family'}. No duplicate.` : note.status === 'review' ? 'Might be a family we know. Waiting for a quick look.' : 'New family created.'}</div>
             </div>
             <Link className="btn dark sm" to="/people?tab=signups" onClick={() => setNote(null)}>See it</Link>

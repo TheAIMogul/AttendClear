@@ -24,6 +24,9 @@ import SignIn from './pages/SignIn'
 import AuthVerify from './pages/AuthVerify'
 import AcceptInvite from './pages/AcceptInvite'
 import Team from './pages/Team'
+import Setup from './pages/Setup'
+import Settings from './pages/Settings'
+import RosterImport from './pages/RosterImport'
 
 function Layout() {
   const { pathname } = useLocation()
@@ -45,6 +48,9 @@ function Layout() {
   }
   if (!IS_DEMO && auth.status === 'signed_out') {
     return <Navigate to="/signin" replace />
+  }
+  if (!IS_DEMO && auth.status === 'signed_in' && auth.role === 'owner' && !auth.org?.setup_completed_at && pathname === '/today') {
+    return <Navigate to="/setup" replace />
   }
 
   return (
@@ -84,11 +90,14 @@ export default function App() {
         {!IS_DEMO && <Route path="/invite" element={<AcceptInvite />} />}
         <Route element={<Layout />}>
           <Route path="/today" element={<Today />} />
+          {!IS_DEMO && <Route path="/setup" element={<Setup />} />}
+          {!IS_DEMO && <Route path="/settings" element={<Settings />} />}
           <Route path="/snap" element={<SnapStart />} />
           <Route path="/snap/:sessionId" element={<SnapReview />} />
           <Route path="/calls" element={<Calls />} />
           <Route path="/calls/:id" element={<Calls />} />
           <Route path="/people" element={<People />} />
+          <Route path="/people/import" element={<RosterImport />} />
           <Route path="/people/kids/:id" element={<KidProfile />} />
           <Route path="/people/families/:id" element={<FamilyDetail />} />
           <Route path="/people/mentors/:id" element={<MentorDetail />} />

@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
-import type { FamilyDetail as FD, Lang, Ripple } from '../../shared/types'
+import { SUPPORTED_LANGUAGES } from '../../shared/languages'
+import type { FamilyDetail as FD, Lang, OrgSettingsResponse, Ripple } from '../../shared/types'
 import { api } from '../api'
 import { Lightbox } from '../components/Photo'
 import { InlineEdit, useFlash, useRipple } from '../components/Ripple'
 import { Avatar, ErrorState, Icon, Seg, ShimmerCard, useApi, type IconName } from '../components/ui'
-import { LANG_NAME, LANG_SHORT, PROGRAM, SEV, firstName, fmtDay, gradeLabel, initials, prob, word } from '../format'
+import { LANG_NAME, PROGRAM, SEV, firstName, fmtDay, gradeLabel, initials, prob, word } from '../format'
+import { IS_DEMO } from '../mode'
 
 const SRC_ICON: Record<FD['sources'][number]['kind'], IconName> = { form: 'form', sheet: 'sheet', text: 'text' }
 const FU_DOT: Record<string, string> = { urgent: 'r', call: 'o', watch: '', fine: 'g' }
@@ -23,9 +25,20 @@ function Flow({ n }: { n: number }) {
 export default function FamilyDetail() {
   const { id } = useParams()
   const f = useApi(() => api.family(Number(id)), [id])
+  const [orgSettings, setOrgSettings] = useState<OrgSettingsResponse | null>(null)
   const [open, setOpen] = useState<number | null>(null)
   const { run } = useRipple()
   const { flash, cls } = useFlash()
+
+  useEffect(() => {
+    if (IS_DEMO) return
+    api.orgSettings().then(setOrgSettings, () => {})
+  }, [])
+
+  const progLabel = useCallback((slug: string) => {
+    const found = orgSettings?.programs.find((p) => p.slug === slug || p.name === slug)
+    return found?.name ?? PROGRAM[slug] ?? slug
+  }, [orgSettings])
 
   if (f.error) return <ErrorState error={f.error} onRetry={f.reload} />
   if (!f.data) return <><div className="crumb">People › Families</div><ShimmerCard className="card" lines={6} tall /></>
@@ -82,10 +95,10 @@ export default function FamilyDetail() {
           <div className="one">
             <div className="av">{initials(d.guardian_name)}</div>
             <h2>{/family$/i.test(d.household_name) ? d.household_name : `${d.household_name} family`}</h2>
-            <div className="m">{firstName(d.guardian_name)} · {LANG_NAME[d.language]} · {d.neighborhood}<br />{n} {n === 1 ? 'spelling' : 'spellings'}, 1 record</div>
+            <div className="m">{[firstName(d.guardian_name), LANG_NAME[d.language], d.neighborhood].filter(Boolean).join(' · ')}<br />{n} {n === 1 ? 'spelling' : 'spellings'}, 1 record</div>
             <div className="kids">
               {d.kids.map((k) => (
-                <Link key={k.id} to={`/people/kids/${k.id}`} className="kid"><b>{firstName(k.name)}</b>{gradeLabel(k.grade).replace(' grade', '')} · {k.school}</Link>
+                <Link key={k.id} to={`/people/kids/${k.id}`} className="kid"><b>{firstName(k.name)}</b>{[k.grade ? gradeLabel(k.grade).replace(' grade', '') : '', k.school].filter(Boolean).join(' · ')}</Link>
               ))}
             </div>
           </div>
@@ -122,23 +135,61 @@ export default function FamilyDetail() {
             <Avatar text={initials(d.guardian_name)} seed={d.id + 4} />
             <div style={{ minWidth: 0 }}>
               <InlineEdit as="b" value={d.guardian_name} label="Guardian name" className={cls('name')} onSave={(v) => save({ primary_contact_name: v }, { guardian_name: v }, ['name'])} />
-              <div className="sub">{d.relationship} · {LANG_NAME[d.language]}</div>
+              <div className="sub">{[d.relationship, LANG_NAME[d.language]].filter(Boolean).join(' · ')}</div>
             </div>
           </div>
           <div className="divider" />
-          <div className="head"><span className="sub">Phone</span>
-            <InlineEdit as="b" value={d.phone} label="Phone" className={`num ${cls('phone') ?? ''}`.trim()} onSave={(v) => save({ phone: v }, { phone: v }, ['phone'])}
-              display={<a className="num" style={{ fontWeight: 700 }} href={`tel:${d.phone.replace(/[^\d+]/g, '')}`}>{d.phone}</a>} />
+          <div className="head">
+            <span className="sub">Household</span>
+            <InlineEdit
+              as="b"
+              value={d.household_name}
+              label="Household name"
+              className={cls('household')}
+              onSave={(v) => save({ household_name: v }, { household_name: v }, ['household'])}
+            />
+          </div>
+          <div className="head" style={{ marginTop: 10 }}>
+            <span className="sub">Email</span>
+            <InlineEdit
+              as="b"
+              value={d.email ?? ''}
+              placeholder="parent@example.com"
+              label="Email"
+              className={cls('email')}
+              onSave={(v) => save({ email: v }, { email: v }, ['email'])}
+              display={d.email ? <b>{d.email}</b> : <span className="sub">Add email</span>}
+            />
+          </div>
+          {!d.email && (
+            <div className="sub" style={{ fontSize: 12.5, marginTop: 4, textAlign: 'right', color: '#B86A1E' }}>
+              Email is required to send family messages.
+            </div>
+          )}
+          <div className="head" style={{ marginTop: 10 }}><span className="sub">Phone</span>
+            <InlineEdit
+              as="b"
+              value={d.phone}
+              placeholder="(305) 555-0192"
+              label="Phone"
+              className={`num ${cls('phone') ?? ''}`.trim()}
+              onSave={(v) => save({ phone: v }, { phone: v }, ['phone'])}
+              display={d.phone ? <a className="num" style={{ fontWeight: 700 }} href={`tel:${d.phone.replace(/[^\d+]/g, '')}`}>{d.phone}</a> : <span className="sub">Add phone</span>}
+            />
           </div>
           <div className="head" style={{ marginTop: 10 }}><span className="sub">Message language</span>
             <span className={cls('lang')}>
-              <Seg<Lang> label="Message language" value={d.language} onChange={setLang} options={(['en', 'es', 'ht'] as Lang[]).map((l) => ({ value: l, label: LANG_SHORT[l] }))} />
+              <Seg<Lang>
+                label="Message language"
+                value={d.language}
+                onChange={setLang}
+                options={SUPPORTED_LANGUAGES.map((l) => ({ value: l.code as Lang, label: l.short }))}
+              />
             </span>
           </div>
           {openFollowup && <div className="sub" style={{ fontSize: 12.5, marginTop: 6, textAlign: 'right' }}>Changing the language rewrites {firstName(openFollowup.kid_name)}'s open draft.</div>}
-          {d.email && <div className="head" style={{ marginTop: 10 }}><span className="sub">Email</span><b>{d.email}</b></div>}
-          <div className="head" style={{ marginTop: 10 }}><span className="sub">Address</span><b style={{ textAlign: 'right' }}>{d.address}</b></div>
-          <div className="head" style={{ marginTop: 10 }}><span className="sub">Kids</span><b style={{ textAlign: 'right' }}>{d.kids.map((k) => `${firstName(k.name)} (${PROGRAM[k.program as keyof typeof PROGRAM] ?? k.program})`).join(', ')}</b></div>
+          {d.address && <div className="head" style={{ marginTop: 10 }}><span className="sub">Address</span><b style={{ textAlign: 'right' }}>{d.address}</b></div>}
+          <div className="head" style={{ marginTop: 10 }}><span className="sub">Kids</span><b style={{ textAlign: 'right' }}>{d.kids.map((k) => `${firstName(k.name)} (${progLabel(k.program)})`).join(', ')}</b></div>
         </section>
       </div>
 

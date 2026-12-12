@@ -1,13 +1,15 @@
 import { Hono, type Context } from 'hono';
-import type { ConfirmRequest, FollowupItem, Lang, Mark } from '../shared/types';
+import type { ColumnMapping, ConfirmRequest, CreateKidRequest, ExitKidRequest, FollowupItem, Lang, Mark, UpdateOrgSettingsRequest } from '../shared/types';
 import { SEED_STATEMENTS } from './seed/seed-sql';
 import * as auth from './lib/auth';
 import { refreshFollowups, draftMessage, featuresFor } from './lib/followups';
 import * as edits from './lib/edits';
+import * as imports from './lib/imports';
 import * as integrations from './lib/integrations';
 import * as messaging from './lib/messaging';
-import { getOrg } from './lib/org';
+import * as orgLib from './lib/org';
 import { DEMO_RESET, EARLY_TESTER_IP, SCENARIO_GLOBAL, SCENARIO_IP, SIGNUP_IP, ipKey, pruneRateLimits, takeSlot } from './lib/ratelimit';
+import * as roster from './lib/roster';
 import { buildScenario, listScenarios, sheetSvg } from './lib/scenario';
 import * as sheets from './lib/sheets';
 import * as signups from './lib/signups';
@@ -105,7 +107,7 @@ export function createApp(mode: AppMode) {
         authenticated: true,
         mode,
         user: { id: 0, email: 'demo@attendclear.com', name: c.env.STAFF_NAME },
-        org: { id: auth.DEMO_ORG_ID, name: c.env.ORG_NAME },
+        org: { id: auth.DEMO_ORG_ID, name: c.env.ORG_NAME, setup_completed_at: '2026-07-01T00:00:00' },
         role: 'owner' as const,
       });
     }
@@ -116,7 +118,7 @@ export function createApp(mode: AppMode) {
       authenticated: true,
       mode,
       user: { id: session.auth.userId, email: session.auth.email, name: session.auth.name },
-      org: { id: session.auth.orgId, name: session.auth.orgName },
+      org: { id: session.auth.orgId, name: session.auth.orgName, setup_completed_at: session.auth.orgSetupCompletedAt },
       role: session.auth.role,
     });
   });
@@ -150,7 +152,16 @@ export function createApp(mode: AppMode) {
       return c.json(await auth.createInvite(c.env, c.req.raw, c.get('auth')!, body), 201);
     });
     app.delete('/api/invites/:id', async (c) => c.json(await auth.revokeInvite(c.env, c.get('auth')!, Number(c.req.param('id')))));
+
+    // M4: Organization settings, programs & sites
+    app.patch('/api/org/settings', async (c) => c.json(await orgLib.updateOrgSettings(c.env, c.get('auth')!, await c.req.json<UpdateOrgSettingsRequest>())));
+    app.post('/api/org/programs', async (c) => c.json(await orgLib.createProgram(c.env, c.get('auth')!, await c.req.json()), 201));
+    app.patch('/api/org/programs/:id', async (c) => c.json(await orgLib.updateProgram(c.env, c.get('auth')!, Number(c.req.param('id')), await c.req.json())));
+    app.post('/api/org/sites', async (c) => c.json(await orgLib.createSite(c.env, c.get('auth')!, await c.req.json()), 201));
+    app.patch('/api/org/sites/:id', async (c) => c.json(await orgLib.updateSite(c.env, c.get('auth')!, Number(c.req.param('id')), await c.req.json())));
   }
+
+  app.get('/api/org/settings', async (c) => c.json(await orgLib.getOrgSettingsResponse(c.env, c.get('orgId'), c.get('auth')?.role ?? 'owner')));
 
   /* ---------- Today ---------- */
   app.get('/api/week', async (c) => c.json(await views.week(c.env, c.get('orgId'), staffDisplayName(c, mode))));
@@ -234,7 +245,7 @@ export function createApp(mode: AppMode) {
   });
   app.post('/api/followups/:id/regenerate', async (c) => {
     const orgId = c.get('orgId');
-    const org = await getOrg(c.env, orgId);
+    const org = await orgLib.getOrg(c.env, orgId);
     const id = Number(c.req.param('id'));
     const body = await c.req.json<{ language?: Lang }>().catch(() => ({} as { language?: Lang }));
     const row = await c.env.DB.prepare('SELECT kid_id, language, facts_json FROM followups WHERE id=? AND org_id=?').bind(id, orgId).first<Record<string, any>>();
@@ -250,7 +261,7 @@ export function createApp(mode: AppMode) {
   });
   app.patch('/api/followups/:id', async (c) => {
     const orgId = c.get('orgId');
-    const org = await getOrg(c.env, orgId);
+    const org = await orgLib.getOrg(c.env, orgId);
     const id = Number(c.req.param('id'));
     const exists = await c.env.DB.prepare('SELECT id FROM followups WHERE id=? AND org_id=?').bind(id, orgId).first();
     if (!exists) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
@@ -260,9 +271,14 @@ export function createApp(mode: AppMode) {
     return c.json(await fu(c.env, orgId, id));
   });
 
-  /* ---------- People ---------- */
+  /* ---------- People & Roster CRUD ---------- */
   app.get('/api/kids', async (c) => c.json(await views.kidList(c.env, c.get('orgId'), { q: c.req.query('q'), program: c.req.query('program'), site: c.req.query('site'), flag: c.req.query('flag') })));
+  app.post('/api/kids', async (c) => c.json(await roster.createKid(c.env, c.get('orgId'), await c.req.json<CreateKidRequest>(), staffDisplayName(c, mode)), 201));
   app.get('/api/kids/:id', async (c) => { const k = await views.kidDetail(c.env, c.get('orgId'), Number(c.req.param('id'))); if (!k) throw new HttpError(404, 'no_kid', 'No such kid.'); return c.json(k); });
+  app.post('/api/kids/:id/exit', async (c) => {
+    const body = await c.req.json<ExitKidRequest>().catch(() => ({} as ExitKidRequest));
+    return c.json(await roster.exitKid(c.env, c.get('orgId'), Number(c.req.param('id')), body.note, staffDisplayName(c, mode)));
+  });
   app.get('/api/families', async (c) => c.json(await views.familyList(c.env, c.get('orgId'))));
   app.get('/api/families/:id', async (c) => { const f = await views.familyDetail(c.env, c.get('orgId'), Number(c.req.param('id'))); if (!f) throw new HttpError(404, 'no_family', 'No such family.'); return c.json(f); });
   app.get('/api/mentors', async (c) => c.json(await views.mentorList(c.env, c.get('orgId'))));
@@ -285,6 +301,24 @@ export function createApp(mode: AppMode) {
     if (!file) throw new HttpError(400, 'no_file', 'Attach a CSV file.');
     return c.json(await signups.importCsv(c.env, c.get('orgId'), await file.text()));
   });
+
+  // M4: CSV import with column-matching preview, duplicate detection, commit & 24h undo
+  app.post('/api/imports/preview', async (c) => {
+    const body = await c.req.json<{ csv_text?: string; filename?: string; mapping?: ColumnMapping }>().catch(() => ({} as { csv_text?: string; filename?: string; mapping?: ColumnMapping }));
+    return c.json(await imports.previewImport(c.env, c.get('orgId'), { csv_text: body.csv_text ?? '', filename: body.filename, mapping: body.mapping }));
+  });
+  app.post('/api/imports/commit', async (c) => {
+    const body = await c.req.json<{ csv_text?: string; filename?: string; mapping?: ColumnMapping; skip_rows?: number[] }>();
+    return c.json(await imports.commitImport(c.env, c.get('orgId'), c.get('auth')?.userId ?? null, {
+      csv_text: body.csv_text ?? '',
+      filename: body.filename,
+      mapping: body.mapping ?? {},
+      skip_rows: body.skip_rows,
+    }), 201);
+  });
+  app.get('/api/imports', async (c) => c.json(await imports.listImports(c.env, c.get('orgId'))));
+  app.post('/api/imports/:id/undo', async (c) => c.json(await imports.undoImport(c.env, c.get('orgId'), Number(c.req.param('id')))));
+
   app.get('/api/search', async (c) => c.json(await views.search(c.env, c.get('orgId'), c.req.query('q') || '')));
 
   /* ---------- Live edits ---------- */
@@ -318,7 +352,7 @@ export function createApp(mode: AppMode) {
   });
   app.post('/api/report/snapshot', async (c) => {
     const orgId = c.get('orgId');
-    const org = await getOrg(c.env, orgId);
+    const org = await orgLib.getOrg(c.env, orgId);
     const body = await c.req.json<views.PeriodQuery>().catch(() => ({} as views.PeriodQuery));
     const q: views.PeriodQuery = {
       quarter: body.quarter ?? c.req.query('quarter'),
@@ -339,7 +373,7 @@ export function createApp(mode: AppMode) {
     return c.body(f.body, 200, { 'Content-Type': `${f.type}; charset=utf-8`, 'Content-Disposition': `attachment; filename="${f.filename}"` });
   });
   app.get('/api/calendar.ics', async (c) => {
-    const org = await getOrg(c.env, c.get('orgId'));
+    const org = await orgLib.getOrg(c.env, c.get('orgId'));
     const name = isDemo(c.env) ? 'tidepath-sessions.ics' : `${org.slug}-sessions.ics`;
     return c.body(await integrations.calendar(c.env, c.get('orgId')), 200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
   });
@@ -377,7 +411,7 @@ export function createApp(mode: AppMode) {
   /* ---------- About & health ---------- */
   app.get('/api/about', async (c) => {
     const orgId = c.get('orgId');
-    const org = await getOrg(c.env, orgId);
+    const org = await orgLib.getOrg(c.env, orgId);
     const ai = (await c.env.DB.prepare(`SELECT COUNT(*) n, COALESCE(SUM(cost_usd),0) usd FROM ai_calls WHERE org_id=?`).bind(orgId).first()) as Record<string, number> | null;
     const counts = (await c.env.DB.prepare(`SELECT
       (SELECT COUNT(*) FROM kids WHERE org_id=? AND program!='counseling') kids,

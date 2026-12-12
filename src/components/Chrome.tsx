@@ -152,7 +152,7 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
   useEffect(load, [load])
   return (
     <Modal onClose={onClose} label="About AttendClear">
-      <span className="eyebrow">About this demo</span>
+      <span className="eyebrow">{IS_DEMO ? 'About this demo' : 'Workspace status'}</span>
       <div className="title" style={{ marginTop: 4 }}>AttendClear</div>
       {err && <div className="notice bad" style={{ marginTop: 14 }}>{err} <button className="btn dark sm" onClick={load}>Retry</button></div>}
       {!a && !err && <div style={{ marginTop: 16 }}><Shimmer h={16} /><Shimmer h={16} style={{ marginTop: 12 }} /><Shimmer h={16} w="60%" style={{ marginTop: 12 }} /></div>}
@@ -241,6 +241,7 @@ export function Header() {
             <div style={{ padding: '8px 12px 6px' }}><b>{displayName}</b><div className="sub" style={{ fontSize: 13 }}>{displaySub}</div></div>
             <div className="divider" style={{ margin: '6px 0' }} />
             <button role="menuitem" className="phone-only" onClick={() => { setMenu(false); setPalette(true) }}><Icon name="search" />Search</button>
+            {!IS_DEMO && <Link role="menuitem" to="/settings" onClick={closeMenu}><Icon name="form" />Settings</Link>}
             {!IS_DEMO && <Link role="menuitem" to="/team" onClick={closeMenu}><Icon name="people" />Team and invites</Link>}
             {IS_DEMO && <Link role="menuitem" to="/lab" onClick={closeMenu}><Icon name="db" />Build a dataset</Link>}
             <Link role="menuitem" to="/integrations" onClick={closeMenu}><Icon name="plug" />Connected tools</Link>

@@ -16,6 +16,7 @@ export interface AuthContext {
   name: string;
   orgId: number;
   orgName: string;
+  orgSetupCompletedAt: string | null;
   role: Role;
   sessionId: number;
 }
@@ -109,7 +110,7 @@ export async function resolveSession(
   const now = nowSec();
   const row = await env.DB.prepare(
     `SELECT s.id AS session_id, s.user_id, s.org_id, s.expires_at, s.last_seen_at,
-            u.email, u.name, m.role, o.name AS org_name
+            u.email, u.name, m.role, o.name AS org_name, o.setup_completed_at
      FROM sessions_auth s
      JOIN users u ON u.id = s.user_id
      JOIN memberships m ON m.user_id = s.user_id AND m.org_id = s.org_id
@@ -125,6 +126,7 @@ export async function resolveSession(
     name: string;
     role: Role;
     org_name: string;
+    setup_completed_at: string | null;
   }>();
   if (!row) return null;
 
@@ -143,6 +145,7 @@ export async function resolveSession(
       name: row.name,
       orgId: row.org_id,
       orgName: row.org_name,
+      orgSetupCompletedAt: row.setup_completed_at ?? null,
       role: row.role,
       sessionId: row.session_id,
     },

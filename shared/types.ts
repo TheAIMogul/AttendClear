@@ -1,7 +1,7 @@
 // API contract shared by the Worker (worker/) and the React app (src/).
 // Every endpoint returns JSON. Errors: { error: { code, message } } with a non-2xx status.
 
-export type Program = 'mentoring' | 'counseling' | 'workshop';
+export type Program = string;
 export type Lang = 'en' | 'es' | 'ht';
 export type Severity = 'fine' | 'watch' | 'call' | 'urgent';
 export type Mark = 'present' | 'absent' | 'unclear';
@@ -277,6 +277,7 @@ export interface AuthOrg {
   time_zone?: string;
   fiscal_year_start_month?: number;
   office_phone?: string | null;
+  setup_completed_at?: string | null;
 }
 export interface AuthMeResponse {
   authenticated: boolean;
@@ -316,6 +317,167 @@ export interface InvitePreviewResponse {
   org_name?: string;
   email?: string;
   role?: InviteRole;
+}
+
+/* ---------------- M4: Org Settings, Programs, Sites, CSV Imports & Roster CRUD ---------------- */
+export interface ProgramItem {
+  id: number;
+  slug: string;
+  name: string;
+  is_private: boolean;
+  archived_at: string | null;
+  created_at: string;
+}
+export interface SiteItem {
+  id: number;
+  name: string;
+  short_name: string | null;
+  archived_at: string | null;
+  created_at: string;
+}
+export interface OrgSettingsResponse {
+  org: {
+    id: number;
+    slug: string;
+    name: string;
+    time_zone: string;
+    fiscal_year_start_month: number;
+    office_phone: string | null;
+    setup_completed_at: string | null;
+  };
+  role: Role;
+  programs: ProgramItem[];
+  sites: SiteItem[];
+}
+export interface UpdateOrgSettingsRequest {
+  name?: string;
+  time_zone?: string;
+  fiscal_year_start_month?: number;
+  office_phone?: string | null;
+  complete_setup?: boolean;
+}
+
+export type ImportField =
+  | 'kid_name'
+  | 'kid_first'
+  | 'kid_last'
+  | 'guardian_name'
+  | 'guardian_first'
+  | 'guardian_last'
+  | 'guardian_email'
+  | 'guardian_phone'
+  | 'language'
+  | 'program'
+  | 'site'
+  | 'school'
+  | 'grade';
+
+export type ColumnMapping = Partial<Record<ImportField, string | null>>;
+
+export interface ImportPreviewRow {
+  row: number;
+  kid_first: string;
+  kid_last: string;
+  guardian_first: string;
+  guardian_last: string;
+  guardian_email: string;
+  guardian_phone: string;
+  language: Lang;
+  program: string;
+  site: string;
+  school: string;
+  grade: string;
+  status: 'new' | 'linked' | 'duplicate' | 'invalid';
+  missing_email: boolean;
+  matched_family_id: number | null;
+  matched_family_name: string | null;
+  matched_kid_id: number | null;
+  matched_kid_name: string | null;
+  note: string | null;
+}
+
+export interface ImportPreviewResponse {
+  filename: string;
+  headers: string[];
+  mapping: ColumnMapping;
+  total_rows: number;
+  counts: {
+    new_families: number;
+    new_kids: number;
+    linked_families: number;
+    duplicates: number;
+    invalid: number;
+  };
+  missing_email_count: number;
+  rows: ImportPreviewRow[];
+}
+
+export interface ImportCommitResponse {
+  batch_id: number;
+  rows_total: number;
+  kids_created: number;
+  families_created: number;
+  linked_count: number;
+  skipped_count: number;
+  missing_email_count: number;
+  undo_expires_at: number;
+}
+
+export interface ImportBatch {
+  id: number;
+  filename: string;
+  rows_total: number;
+  kids_created: number;
+  families_created: number;
+  linked_count: number;
+  missing_email_count: number;
+  created_at: string;
+  undo_expires_at: number;
+  undone_at: string | null;
+  can_undo: boolean;
+}
+
+export interface ImportUndoResponse {
+  ok: true;
+  batch_id: number;
+  removed: {
+    kids: number;
+    families: number;
+    signups: number;
+    aliases: number;
+  };
+  kept_kids_with_attendance: number;
+}
+
+export interface CreateKidRequest {
+  first_name: string;
+  last_name: string;
+  preferred_name?: string;
+  grade?: string;
+  school?: string;
+  program?: string;
+  program_id?: number;
+  site?: string;
+  site_id?: number;
+  family_id?: number;
+  guardian_name?: string;
+  household_name?: string;
+  relationship?: string;
+  guardian_email?: string;
+  guardian_phone?: string;
+  language?: Lang;
+  neighborhood?: string;
+}
+
+export interface CreateKidResponse {
+  kid_id: number;
+  family_id: number;
+  kid_name: string;
+  family_name: string;
+}
+
+export interface ExitKidRequest {
+  note?: string;
 }
 
 // PATCH /api/sessions/:id/attendance   body { kid_id: number, mark: Mark }  (add a kid to a session) -> EditResponse

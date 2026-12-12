@@ -1161,3 +1161,37 @@ h1.ie{display:inline-flex}
   .stg-photo.m-only{display:block}
   .stg-mcard.s-how .stg-photo{aspect-ratio:4/3}
 }
+
+/* ---------- M4: setup wizard, settings, roster import, modals ---------- */
+.btn.danger{background:var(--urgent);color:#fff}
+.setup-wrap{max-width:760px;margin:0 auto}
+.setup-steps .step{cursor:pointer}
+.setup-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:20px;flex-wrap:wrap}
+.chip-grid{display:flex;flex-wrap:wrap;gap:8px}
+.form-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.inline-add{display:flex;gap:10px;align-items:center}
+.setting-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.setting-row:last-child{border-bottom:0}
+.import-map{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.import-stats{grid-template-columns:repeat(5,minmax(0,1fr))!important}
+.import-saved-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
+.import-table-scroll{max-height:520px;overflow:auto;border-top:1px solid var(--line)}
+.import-table-scroll thead th{position:sticky;top:0;background:#fff;z-index:1}
+.modal-scrim{align-items:center;padding:16px}
+.modal{max-height:calc(100dvh - 32px)}
+.modal-form{display:flex;flex-direction:column;gap:10px}
+.modal-form .field{gap:4px}
+.modal-form .field input,.modal-form .field select{height:42px;font-size:15px}
+@media (max-width:860px){
+  .import-stats{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .import-saved-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .import-map{grid-template-columns:minmax(0,1fr)}
+  .setup-foot{flex-direction:column;align-items:stretch}
+  .setup-foot .btn{width:100%}
+}
+@media (max-width:640px){
+  .form-two{grid-template-columns:minmax(0,1fr)}
+  .inline-add{flex-direction:column;align-items:stretch}
+  .inline-add .btn{width:100%}
+}
+

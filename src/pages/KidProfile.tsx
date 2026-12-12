@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useParams } from 'react-router'
-import type { KidDetail, Mark } from '../../shared/types'
-import { api } from '../api'
-import { Lightbox } from '../components/Photo'
+import type { KidDetail, Mark, OrgSettingsResponse } from '../../shared/types'
+import { api, errMsg } from '../api'
+import { Lightbox, Modal } from '../components/Photo'
 import { InlineEdit, useFlash, useRipple } from '../components/Ripple'
 import { Avatar, ErrorState, Icon, ShimmerCard, useApi, useEscape, type IconName } from '../components/ui'
 import { LANG_NAME, MARK, PROGRAM, SEV, firstName, fmtDay, fmtDow, gradeLabel, initials, pct, prob } from '../format'
+import { IS_DEMO } from '../mode'
 
 const EV_DOT: Record<KidDetail['history'][number]['kind'], string> = {
   urgent: 'r', call: 'o', watch: '', match: 'g', signup: 'g', school: '', contact: 'g', sent: '', reply: 'g',
@@ -68,15 +69,238 @@ function MarkPop({ anchor, session, onPick, onSheet, onClose }: {
   )
 }
 
+/* ---------- edit kid modal ---------- */
+function EditKidModal({
+  kid,
+  orgSettings,
+  onClose,
+  onSaved,
+}: {
+  kid: KidDetail
+  orgSettings: OrgSettingsResponse | null
+  onClose: () => void
+  onSaved: (body: Parameters<typeof api.patchKid>[1]) => Promise<boolean>
+}) {
+  const parts = kid.name.trim().split(/\s+/)
+  const [fName, setFName] = useState(parts[0] ?? '')
+  const [lName, setLName] = useState(parts.slice(1).join(' '))
+  const [grade, setGrade] = useState(kid.grade)
+  const [school, setSchool] = useState(kid.school)
+  const activePrograms = useMemo(() => (orgSettings?.programs ?? []).filter((p) => !p.archived_at), [orgSettings])
+  const activeSites = useMemo(() => (orgSettings?.sites ?? []).filter((s) => !s.archived_at), [orgSettings])
+
+  const initialProg = activePrograms.find((p) => p.slug === kid.program || p.name === kid.program)
+  const initialSite = activeSites.find((s) => s.name === kid.site)
+
+  const [programId, setProgramId] = useState<string>(initialProg ? String(initialProg.id) : '')
+  const [programText, setProgramText] = useState<string>(kid.program)
+  const [siteId, setSiteId] = useState<string>(initialSite ? String(initialSite.id) : '')
+  const [siteText, setSiteText] = useState<string>(kid.site)
+  const [status, setStatus] = useState<KidDetail['status']>(kid.status)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!fName.trim()) { setErr('Enter a first name.'); return }
+    setBusy(true)
+    setErr(null)
+    const selectedProg = activePrograms.find((p) => String(p.id) === programId)
+    const selectedSite = activeSites.find((s) => String(s.id) === siteId)
+    const body: Parameters<typeof api.patchKid>[1] = {
+      first_name: fName.trim(),
+      last_name: lName.trim(),
+      grade: grade.trim(),
+      school: school.trim(),
+      status,
+    }
+    if (!IS_DEMO && selectedProg) {
+      body.program_id = selectedProg.id
+      body.program = selectedProg.slug
+    } else if (programText.trim()) {
+      body.program = programText.trim()
+    }
+    if (!IS_DEMO && selectedSite) {
+      body.site_id = selectedSite.id
+      body.site = selectedSite.name
+    } else if (siteText.trim()) {
+      body.site = siteText.trim()
+    }
+    const ok = await onSaved(body)
+    setBusy(false)
+    if (ok) onClose()
+  }
+
+  return (
+    <Modal onClose={() => !busy && onClose()} label="Edit kid details">
+      <div className="eyebrow">Edit profile</div>
+      <div className="title" style={{ marginTop: 2 }}>{kid.name}</div>
+      <form onSubmit={submit} className="modal-form" style={{ marginTop: 18 }}>
+        <div className="form-two">
+          <label className="field">
+            First name
+            <input required value={fName} onChange={(e) => setFName(e.target.value)} />
+          </label>
+          <label className="field">
+            Last name
+            <input value={lName} onChange={(e) => setLName(e.target.value)} />
+          </label>
+        </div>
+        <div className="form-two">
+          <label className="field">
+            Grade
+            <input value={grade} onChange={(e) => setGrade(e.target.value)} />
+          </label>
+          <label className="field">
+            School
+            <input value={school} onChange={(e) => setSchool(e.target.value)} />
+          </label>
+        </div>
+        <div className="form-two">
+          {!IS_DEMO && activePrograms.length > 0 ? (
+            <label className="field">
+              Program
+              <select value={programId} onChange={(e) => setProgramId(e.target.value)}>
+                {!initialProg && <option value="">{kid.program}</option>}
+                {activePrograms.map((p) => (
+                  <option key={p.id} value={String(p.id)}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+          ) : IS_DEMO ? (
+            <label className="field">
+              Program
+              <select value={programText} onChange={(e) => setProgramText(e.target.value)}>
+                {Object.entries(PROGRAM).map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <label className="field">
+              Program
+              <input value={programText} onChange={(e) => setProgramText(e.target.value)} />
+            </label>
+          )}
+
+          {!IS_DEMO && activeSites.length > 0 ? (
+            <label className="field">
+              Site
+              <select value={siteId} onChange={(e) => setSiteId(e.target.value)}>
+                {!initialSite && <option value="">{kid.site || 'Choose site'}</option>}
+                {activeSites.map((s) => (
+                  <option key={s.id} value={String(s.id)}>{s.name}</option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <label className="field">
+              Site
+              <input value={siteText} onChange={(e) => setSiteText(e.target.value)} />
+            </label>
+          )}
+        </div>
+
+        <label className="field">
+          Status
+          <select value={status} onChange={(e) => setStatus(e.target.value as KidDetail['status'])}>
+            <option value="active">Active</option>
+            <option value="changed_school">Changed schools</option>
+            <option value="exited">Exited</option>
+          </select>
+        </label>
+
+        {err && <div className="notice bad" role="alert" style={{ marginBottom: 0 }}>{err}</div>}
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
+          <button type="button" className="btn ghost sm" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn dark sm" disabled={busy}>
+            {busy ? <><span className="spin" />Saving…</> : 'Save changes'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/* ---------- exit kid modal ---------- */
+function ExitKidModal({
+  kidName,
+  onClose,
+  onConfirm,
+}: {
+  kidName: string
+  onClose: () => void
+  onConfirm: (note: string) => Promise<void>
+}) {
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setErr(null)
+    try {
+      await onConfirm(note.trim())
+      onClose()
+    } catch (x) {
+      setErr(errMsg(x))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal onClose={() => !busy && onClose()} label="Exit from program">
+      <div className="eyebrow">Program status</div>
+      <div className="title" style={{ marginTop: 2 }}>Exit {kidName} from program?</div>
+      <p className="sub" style={{ fontSize: 15, marginTop: 8 }}>
+        This marks {firstName(kidName)} as exited while keeping all attendance records, notes, and family history intact. You can re-enroll them anytime.
+      </p>
+      <form onSubmit={submit} className="modal-form" style={{ marginTop: 14 }}>
+        <label className="field">
+          Note (optional)
+          <textarea
+            rows={3}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Family moved out of the area, graduated to high school, or schedule conflict"
+          />
+        </label>
+        {err && <div className="notice bad" role="alert" style={{ marginBottom: 0 }}>{err}</div>}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
+          <button type="button" className="btn ghost sm" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn danger sm" disabled={busy}>
+            {busy ? <><span className="spin" />Exiting…</> : 'Exit from program'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 export default function KidProfile() {
   const { id } = useParams()
   const k = useApi(() => api.kid(Number(id)), [id])
   const { run } = useRipple()
   const { flash, cls } = useFlash()
+  const [orgSettings, setOrgSettings] = useState<OrgSettingsResponse | null>(null)
   const [box, setBox] = useState<number | null>(null)
   const [pop, setPop] = useState<{ session_id: number; rect: DOMRect } | null>(null)
   const [just, setJust] = useState<number | null>(null)
+  const [editOpen, setEditOpen] = useState(false)
+  const [exitOpen, setExitOpen] = useState(false)
   const closePop = useCallback(() => setPop(null), [])
+
+  useEffect(() => {
+    if (IS_DEMO) return
+    api.orgSettings().then(setOrgSettings, () => {})
+  }, [])
+
+  const progLabel = useCallback((slug: string) => {
+    const found = orgSettings?.programs.find((p) => p.slug === slug || p.name === slug)
+    return found?.name ?? PROGRAM[slug] ?? slug
+  }, [orgSettings])
 
   if (k.error) return <ErrorState error={k.error} onRetry={k.reload} />
   if (!k.data) return <><div className="crumb">People › Kids</div><ShimmerCard className="card white" lines={3} tall /><div className="bento" style={{ marginTop: 18 }}><ShimmerCard className="card s8" lines={4} /><ShimmerCard className="card s4" lines={4} /></div></>
@@ -145,6 +369,19 @@ export default function KidProfile() {
   const saveGrade = (v: string) => saveKid({ grade: v.replace(/\s*grade$/i, '') }, { grade: v.replace(/\s*grade$/i, '') }, ['grade'])
   const saveSchool = (v: string) => saveKid({ school: v }, { school: v }, ['school', 'history'])
 
+  const saveModalEdit = async (body: Parameters<typeof api.patchKid>[1]) => {
+    const res = await run(() => api.patchKid(d.id, body))
+    if (!res) return false
+    await refetchAndFlash(['name', 'grade', 'school', 'history'])
+    return true
+  }
+
+  const exitProgram = async (note: string) => {
+    const res = await run(() => api.exitKid(d.id, note ? { note } : {}))
+    if (!res) throw new Error('Could not exit this kid.')
+    await refetchAndFlash(['history'])
+  }
+
   return (
     <>
       <div className="crumb"><Link to="/people">People</Link> <span>›</span> <Link to="/people?tab=kids">Kids</Link> <span>›</span> <b style={{ color: 'var(--ink)' }}>{d.name}</b></div>
@@ -152,17 +389,35 @@ export default function KidProfile() {
         <div className="hero">
           <Avatar text={d.initials} seed={d.id} />
           <div>
-            <InlineEdit as="h1" value={d.name} label="Name" className={cls('name')} onSave={saveName} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <InlineEdit as="h1" value={d.name} label="Name" className={cls('name')} onSave={saveName} />
+              {d.status === 'exited' && (
+                <span className="pill" style={{ background: 'rgba(11,12,16,.08)', color: 'var(--ink-2)' }}>Exited</span>
+              )}
+              {d.status === 'changed_school' && (
+                <span className="pill wash">Changed schools</span>
+              )}
+            </div>
             <div className="meta">
-              <InlineEdit value={d.grade} display={gradeLabel(d.grade)} label="Grade" className={cls('grade')} onSave={saveGrade} />
+              <InlineEdit value={d.grade} display={gradeLabel(d.grade) || 'Add grade'} label="Grade" className={cls('grade')} onSave={saveGrade} />
               {' · '}
-              <InlineEdit value={d.school} label="School" editLabel="Change school" className={cls('school')} onSave={saveSchool} />
-              {' · '}{PROGRAM[d.program]} at {d.site}
+              <InlineEdit value={d.school} display={d.school || 'Add school'} label="School" editLabel="Change school" className={cls('school')} onSave={saveSchool} />
+              {' · '}{progLabel(d.program)}{d.site ? ` at ${d.site}` : ''}
             </div>
           </div>
-          <div className="acts" style={{ display: 'flex', gap: 10 }}>
-            {calls ? <Link className="btn ghost" to={calls}><Icon name="phone" />Call family</Link> : <a className="btn ghost" href={`tel:${fam.phone.replace(/[^\d+]/g, '')}`}><Icon name="phone" />Call family</a>}
-            {calls ? <Link className="btn dark" to={calls}><Icon name="msg" />Message</Link> : <a className="btn dark" href={`sms:${fam.phone.replace(/[^\d+]/g, '')}`}><Icon name="msg" />Message</a>}
+          <div className="acts" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {calls ? <Link className="btn ghost sm" to={calls}><Icon name="phone" />Call family</Link> : fam.phone ? <a className="btn ghost sm" href={`tel:${fam.phone.replace(/[^\d+]/g, '')}`}><Icon name="phone" />Call family</a> : null}
+            {calls ? <Link className="btn dark sm" to={calls}><Icon name="msg" />Message</Link> : null}
+            <button type="button" className="btn ghost sm" onClick={() => setEditOpen(true)}><Icon name="pen" />Edit</button>
+            {d.status === 'exited' ? (
+              <button type="button" className="btn ghost sm" onClick={() => saveKid({ status: 'active' }, { status: 'active' }, ['history'])}>
+                Re-enroll
+              </button>
+            ) : (
+              <button type="button" className="btn ghost sm" onClick={() => setExitOpen(true)}>
+                Exit program
+              </button>
+            )}
           </div>
         </div>
         <div className="stats4">
@@ -203,13 +458,18 @@ export default function KidProfile() {
           <div className="title">Family</div>
           <Link to={`/people/families/${fam.id}`} style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 14 }}>
             <Avatar text={initials(fam.guardian_name)} seed={fam.id + 4} />
-            <div><b>{fam.guardian_name}</b><div className="sub">{fam.relationship} · {LANG_NAME[fam.language]} · {fam.neighborhood}</div></div>
+            <div><b>{fam.guardian_name}</b><div className="sub">{[fam.relationship, LANG_NAME[fam.language], fam.neighborhood].filter(Boolean).join(' · ')}</div></div>
           </Link>
           <div className="divider" />
-          <div className="head"><span className="sub">Phone</span><a className="num" style={{ fontWeight: 700 }} href={`tel:${fam.phone.replace(/[^\d+]/g, '')}`}>{fam.phone}</a></div>
+          <div className="head">
+            <span className="sub">Phone</span>
+            {fam.phone
+              ? <a className="num" style={{ fontWeight: 700 }} href={`tel:${fam.phone.replace(/[^\d+]/g, '')}`}>{fam.phone}</a>
+              : <span className="sub">Not added</span>}
+          </div>
           {fam.siblings.length > 0 && (
             <div className="head" style={{ marginTop: 10 }}><span className="sub">{fam.siblings.length > 1 ? 'Siblings' : 'Sibling'}</span>
-              <b style={{ textAlign: 'right' }}>{fam.siblings.map((s, i) => <span key={s.id}>{i > 0 && ', '}<Link to={`/people/kids/${s.id}`}>{firstName(s.name)}, {gradeLabel(s.grade).replace(' grade', '')}</Link></span>)}</b>
+              <b style={{ textAlign: 'right' }}>{fam.siblings.map((s, i) => <span key={s.id}>{i > 0 && ', '}<Link to={`/people/kids/${s.id}`}>{firstName(s.name)}{s.grade ? `, ${gradeLabel(s.grade).replace(' grade', '')}` : ''}</Link></span>)}</b>
             </div>
           )}
           {fam.signed_up && <div className="head" style={{ marginTop: 10 }}><span className="sub">Signed up</span><b>{fmtDay(fam.signed_up)}{fam.signup_source ? ` · ${fam.signup_source}` : ''}</b></div>}
@@ -258,9 +518,26 @@ export default function KidProfile() {
           onSheet={() => { setBox(pop.session_id); setPop(null) }} />
       )}
 
+      {editOpen && (
+        <EditKidModal
+          kid={d}
+          orgSettings={orgSettings}
+          onClose={() => setEditOpen(false)}
+          onSaved={saveModalEdit}
+        />
+      )}
+
+      {exitOpen && (
+        <ExitKidModal
+          kidName={d.name}
+          onClose={() => setExitOpen(false)}
+          onConfirm={exitProgram}
+        />
+      )}
+
       {lb && (lb.photo_url ? (
-        <Lightbox src={lb.photo_url} alt={`Sign-in sheet, ${lb.site}, ${fmtDow(lb.held_at)}`} bbox={lb.bbox} title={`${PROGRAM[lb.program]} · ${lb.site} · ${fmtDow(lb.held_at)}`}
-          caption={<>Line {lb.row_index ?? '—'}{lb.raw_text ? <> · written as <b style={{ color: 'var(--ink)' }}>{lb.raw_text}</b></> : null} · counted as <b style={{ color: 'var(--ink)' }}>{MARK[lb.mark]}</b>{lb.probability !== null ? ` · read ${prob(lb.probability)} sure` : ''}</>}
+        <Lightbox src={lb.photo_url} alt={`Sign-in sheet, ${lb.site}, ${fmtDow(lb.held_at)}`} bbox={lb.bbox} title={`${progLabel(lb.program)} · ${lb.site} · ${fmtDow(lb.held_at)}`}
+          caption={<>Line {lb.row_index ?? 'unknown'}{lb.raw_text ? <> · written as <b style={{ color: 'var(--ink)' }}>{lb.raw_text}</b></> : null} · counted as <b style={{ color: 'var(--ink)' }}>{MARK[lb.mark]}</b>{lb.probability !== null ? ` · read ${prob(lb.probability)} sure` : ''}</>}
           onClose={() => setBox(null)} />
       ) : (
         <Lightbox src="" alt="" title={`${fmtDow(lb.held_at)} · ${lb.site}`} caption="No photo is stored for this session." onClose={() => setBox(null)} />
