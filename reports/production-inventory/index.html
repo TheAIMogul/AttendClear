@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AttendClear · From demo to product</title>
+<style>
+  :root { --ink:#16181d; --muted:#5f6672; --line:#e6e8ec; --soft:#f6f7f9; --accent:#2a6df4; --warn:#b42318; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.6 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color:var(--ink); background:#fff; }
+  main { max-width:960px; margin:0 auto; padding:64px 24px 96px; }
+  .eyebrow { font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:var(--accent); font-weight:600; }
+  h1 { font-size:40px; line-height:1.15; margin:8px 0 16px; letter-spacing:-.02em; }
+  h2 { font-size:26px; margin:72px 0 8px; letter-spacing:-.01em; }
+  h3 { font-size:18px; margin:40px 0 8px; }
+  p.lede { font-size:19px; color:var(--muted); max-width:720px; }
+  p { max-width:760px; }
+  .stats { display:flex; gap:48px; flex-wrap:wrap; margin:40px 0 8px; padding:32px 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+  .stat b { display:block; font-size:44px; line-height:1; letter-spacing:-.02em; }
+  .stat span { color:var(--muted); font-size:14px; }
+  table { width:100%; border-collapse:collapse; margin:12px 0 8px; font-size:15px; }
+  th { text-align:left; font-weight:600; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); padding:10px 12px 10px 0; border-bottom:1px solid var(--ink); }
+  td { padding:12px 12px 12px 0; border-bottom:1px solid var(--line); vertical-align:top; }
+  td:first-child { font-weight:600; width:24%; }
+  td.size, th.size { width:56px; text-align:center; }
+  td.when, th.when { width:110px; }
+  .tag { display:inline-block; font-size:12px; font-weight:600; padding:2px 8px; border-radius:999px; background:var(--soft); color:var(--muted); white-space:nowrap; }
+  .tag.p0 { background:#e8f0fe; color:var(--accent); }
+  .tag.open { background:#fdecea; color:var(--warn); }
+  .callout { border-left:3px solid var(--warn); padding:4px 0 4px 20px; margin:24px 0; }
+  .callout b { color:var(--warn); }
+  ol.phases { padding-left:20px; }
+  ol.phases li { margin:0 0 20px; }
+  ol.phases li b { display:block; font-size:17px; }
+  .legend { font-size:14px; color:var(--muted); }
+  ul { max-width:760px; }
+  li { margin:4px 0; }
+  footer { margin-top:80px; padding-top:24px; border-top:1px solid var(--line); font-size:14px; color:var(--muted); }
+  @media (max-width:640px) {
+    h1 { font-size:30px; } .stats { gap:28px; } .stat b { font-size:34px; }
+    table, thead, tbody, tr, td, th { display:block; width:100% !important; } thead { display:none; }
+    tr { padding:12px 0; border-bottom:1px solid var(--line); } td { border:0; padding:2px 0; text-align:left !important; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<div class="eyebrow">AttendClear · Production inventory · Updated Dec 12, 2026</div>
+<h1>From hackathon demo to an app youth programs can actually use</h1>
+<p class="lede">The hard part works: reading handwriting and matching names. What's missing is everything around it: accounts, a real clock, setup for a new nonprofit, real messages, and the safety rules for holding children's data. This page lists all of it, cut to a first pilot with real families within a month.</p>
+
+<div class="stats">
+  <div class="stat"><b>1 month</b><span>to the first pilot with real families</span></div>
+  <div class="stat"><b>33</b><span>items in the Month 1 list</span></div>
+  <div class="stat"><b>3</b><span>decisions still open</span></div>
+</div>
+
+<div class="callout"><b>Fix this week, before anything else.</b> attendclear.com is public, and anyone can call <code>POST /api/demo/reset</code> (wipes the data) or the dataset builder (spends OpenAI credit) with no sign-in. Fine for a demo nobody depends on. Not fine the moment a real program puts a real family in it.</div>
+
+<h2>1. What's been decided</h2>
+<table>
+<thead><tr><th>Topic</th><th>Decision</th><th>What it changes</th></tr></thead>
+<tbody>
+<tr><td>First customer</td><td>Youth programs</td><td>Mentoring, after-school, tutoring, sports. Calls and messages go to a parent or guardian. Defaults and the report are built for this.</td></tr>
+<tr><td>Sign-in sheets</td><td>AttendClear prints them</td><td>Each session's sheet comes pre-filled with the roster's names and a code for program, site and date. Reading a nonprofit's own sheets is not on the plan.</td></tr>
+<tr><td>Messages to families</td><td>Email at pilot, texts "coming soon"</td><td>Families need an email address on file. Text registration starts now so texts can follow the pilot.</td></tr>
+<tr><td>Brand</td><td>AttendClear on its own</td><td>One product on attendclear.com. Tidewatch stays separate; no shared Lifeguard account.</td></tr>
+<tr><td>Pricing</td><td>Per program or site</td><td>The data model counts programs and sites per nonprofit; billing charges by that count.</td></tr>
+<tr><td>Who pays</td><td>The nonprofit, or a funder for its grantees</td><td>Two kinds of customer: a nonprofit, and a funder that sponsors a group of nonprofits and sees their reports.</td></tr>
+<tr><td>Finding pilots</td><td>Through the Miami Foundation</td><td>Ask the Foundation and hackathon contacts to introduce 1 to 3 grantees.</td></tr>
+<tr><td>Timeline</td><td>First pilot within a month</td><td>Only the items tagged Month 1 below. Everything else waits until after the pilot starts.</td></tr>
+</tbody>
+</table>
+
+<h3>Still open</h3>
+<table>
+<thead><tr><th>Question</th><th>Options</th><th class="when">Needed by</th></tr></thead>
+<tbody>
+<tr><td>Today's public demo</td><td>Move it to demo.attendclear.com with its own data, take it down, or leave attendclear.com as the demo until launch. The plan below assumes it moves, so the product can take over attendclear.com.</td><td class="when"><span class="tag open">Week 1</span></td></tr>
+<tr><td>Who uses the app in the pilot</td><td>Staff only, or staff and mentors (mentors snap their own sheets and see only their own kids). The plan below assumes staff only; mentors add a role and a narrower view.</td><td class="when"><span class="tag open">Week 1</span></td></tr>
+<tr><td>Which company owns AttendClear</td><td>The privacy policy, terms and the data agreement each nonprofit signs need a legal company name.</td><td class="when"><span class="tag open">Before real data</span></td></tr>
+</tbody>
+</table>
+
+<h2>2. Intent, goals and vision</h2>
+<h3>Intent</h3>
+<p>Remove the form. The paper sign-in sheet that mentors already fill in is the input. One phone photo, and the program's attendance record, the list of families to contact, and the funder's quarterly report are all done. Nobody types a name twice.</p>
+<h3>Goals (from Marisol, the program manager it was built for)</h3>
+<ul>
+  <li><b>Type each thing once.</b> Sign-ups, attendance, mentor hours and matches live in one record. Three spellings of one mother are one family.</li>
+  <li><b>No kid slips through.</b> Two missed sessions in a row puts the family on today's list, with the message already written in their language.</li>
+  <li><b>The report is always finished.</b> Computed live, and every number opens the sheet photo and line it came from.</li>
+  <li><b>Get the hours back.</b> Her estimate: 5 to 15 hours a week of typing, and about 3 days every quarter on the report.</li>
+</ul>
+<h3>Vision</h3>
+<p>The tool every small youth program uses to take attendance, catch kids who are drifting, and prove its numbers to funders. The thing no competitor has is the <b>provenance chain</b>: a funder clicks a number in a report and sees the photo it came from. That is also why funders may pay for it on their grantees' behalf.</p>
+
+<h2>3. What's real today, and what's staged</h2>
+<table>
+<thead><tr><th>Part</th><th>Real</th><th>Staged for the demo</th></tr></thead>
+<tbody>
+<tr><td>Reading a sheet</td><td>Live vision read, name matching with probabilities, learned spellings, a second look at doubtful marks</td><td>Expects one specific sheet layout (numbered rows, a HERE column, Program/Site/Date/Mentor header)</td></tr>
+<tr><td>Call list</td><td>Live scoring and drafting in Spanish, Haitian Creole and English</td><td>"Two misses" rule and the three languages are built in, not settings</td></tr>
+<tr><td>Messages</td><td>Drafts, a message log, a calendar export</td><td>Nothing is ever sent. WhatsApp and SMS are a sandbox, and the parent's reply is written by the AI</td></tr>
+<tr><td>Report</td><td>Computed live, evidence for every figure</td><td>Fixed to "Q1 FY2027" and one set of metrics</td></tr>
+<tr><td>Dates</td><td>Real time of day</td><td>Every timestamp is stamped Sep 23, 2026 (<code>nowISO</code> uses <code>DEMO_TODAY</code>)</td></tr>
+<tr><td>Who's using it</td><td>Nothing</td><td>"Tidepath" and "Marisol" are config values; everyone sees everything</td></tr>
+<tr><td>Integrations</td><td>CSV import and exports</td><td>Mailchimp, QuickBooks and the donor CRM are sandboxes</td></tr>
+<tr><td>Front page</td><td>Early-access form saves to the database</td><td>The home page is the hackathon explainer; 0 sign-ups so far, and nobody is notified when one arrives</td></tr>
+</tbody>
+</table>
+
+<h2>4. The inventory</h2>
+<p class="legend">Size: <b>S</b> a day or two · <b>M</b> about a week · <b>L</b> two weeks or more (rough, for one developer working with Claude). When: <span class="tag p0">Month 1</span> before the first pilot uses it with real families · <span class="tag">Before charging</span> before the first invoice · <span class="tag">Later</span> after that.</p>
+
+<h3>A. Turn the demo into a product</h3>
+<table>
+<thead><tr><th>Item</th><th>What it means</th><th class="size">Size</th><th class="when">When</th></tr></thead>
+<tbody>
+<tr><td>Real clock</td><td>Replace the frozen demo date everywhere: timestamps, "today", "this week", follow-up windows, the daily 6am job. Each nonprofit gets its own time zone.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Split demo from product</td><td>The demo (Tidepath data, reset, dataset builder, explainer, sandbox replies) runs as its own deployment with its own database. The product never contains those routes. <i>Assumes the open demo question goes this way.</i></td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Remove hard-coded names</td><td>Tidepath, Marisol, the office phone, site short names and program labels come from each nonprofit's settings.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Any reporting period</td><td>The report works for any quarter or grant period, with the nonprofit's own fiscal year start.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Empty state</td><td>Every screen makes sense for a brand-new nonprofit with no kids, no sheets and no history.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Lock past periods</td><td>A submitted report's period can be locked so its numbers never change afterward.</td><td class="size">S</td><td class="when"><span class="tag">Before charging</span></td></tr>
+</tbody>
+</table>
+
+<h3>B. Accounts and walls between nonprofits</h3>
+<table>
+<thead><tr><th>Item</th><th>What it means</th><th class="size">Size</th><th class="when">When</th></tr></thead>
+<tbody>
+<tr><td>Nonprofits in the data</td><td>An organizations table, and an organization ID on every table and every query, taken from the signed-in session, never from the browser.</td><td class="size">L</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Sign-in</td><td>Email sign-in link. Secure cookies, sign-out, sessions that expire.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Invite staff</td><td>An owner invites staff by email. Two roles for the pilot: owner and staff.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Private photos</td><td>One R2 folder per nonprofit. A photo is streamed only after checking the viewer belongs to that nonprofit. Today <code>/api/photos/*</code> serves anyone.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Mentor accounts</td><td>Mentors sign in, snap their own sheets, and see only their own kids. <i>Moves to Month 1 if you decide mentors are in the pilot.</i></td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Funder accounts</td><td>A funder sponsors a group of nonprofits, pays for them, and sees their reports with evidence, never their families' contact details.</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Passkeys</td><td>Sign in with Face ID or a fingerprint instead of an email link.</td><td class="size">S</td><td class="when"><span class="tag">Later</span></td></tr>
+<tr><td>Your admin console</td><td>For you: every nonprofit and funder, their usage and AI spend, sign in as them for support (logged).</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+</tbody>
+</table>
+
+<h3>C. Setup for a new nonprofit</h3>
+<table>
+<thead><tr><th>Item</th><th>What it means</th><th class="size">Size</th><th class="when">When</th></tr></thead>
+<tbody>
+<tr><td>Setup wizard</td><td>Name, time zone, programs, sites, staff to invite. Done in one sitting. For the pilot you can also set it up for them.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Your own programs</td><td>Today programs are fixed to mentoring, counseling and workshop in the database. Each nonprofit names its own youth programs (tutoring, sports, after-school).</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Roster import</td><td>The CSV import exists. Add a column-matching screen so any spreadsheet works, a preview, and an undo. Must bring in each family's email address.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Printed sign-in sheet</td><td>Print the sheet for a session: roster names pre-filled, a code that carries program, site and date, and the same HERE column the reader already knows. Reading gets more accurate and the header can't be misread.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Session schedule</td><td>Recurring sessions ("Tuesdays 4pm at Citrus Grove"), so sheets print in advance and a missing sheet gets flagged.</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Your own languages</td><td>Today the database allows only English, Spanish and Haitian Creole. Make the list a setting.</td><td class="size">S</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Follow-up rules</td><td>"Two misses in a row" becomes a setting per program.</td><td class="size">S</td><td class="when"><span class="tag">Before charging</span></td></tr>
+</tbody>
+</table>
+
+<h3>D. The core loop, hardened</h3>
+<table>
+<thead><tr><th>Item</th><th>What it means</th><th class="size">Size</th><th class="when">When</th></tr></thead>
+<tbody>
+<tr><td>Snap from a phone</td><td>Installable on the home screen and opens straight to the camera.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Reading that can't lose a sheet</td><td>Each sheet becomes a Cloudflare Workflow: read, match, score, save. A failed step retries on its own. Blurry or cropped photos get a "retake" prompt.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>No-photo path</td><td>Take attendance by tapping names when there's no paper.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Basic roster changes</td><td>Enroll a new kid, exit one, fix a name. History kept.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Offline upload</td><td>Hold the photo on the phone until there's signal (school basements), then upload in the background.</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Merge records, move programs</td><td>Merge two records created by mistake; move a kid between programs.</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Live screens</td><td>Replace the 5-second refresh with live updates, so two staff don't contact the same family.</td><td class="size">M</td><td class="when"><span class="tag">Later</span></td></tr>
+</tbody>
+</table>
+
+<h3>E. Messages to families: email now, texts coming soon</h3>
+<table>
+<thead><tr><th>Item</th><th>What it means</th><th class="size">Size</th><th class="when">When</th></tr></thead>
+<tbody>
+<tr><td>Email to families</td><td>Send the drafted message by email through Cloudflare Email Service, from the nonprofit's name. Delivery and bounces show on the family's record.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Replies come back</td><td>A family's reply lands on their record, so staff see it next to the message they sent.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Sending records</td><td>SPF, DKIM and DMARC on attendclear.com so messages land in the inbox, not spam.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Unsubscribe and consent</td><td>An unsubscribe link in every email, honored right away; record when and how each family agreed to be contacted.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>"Texts coming soon"</td><td>Show texting as coming soon in the app, and mark families with no email as "call them" on the list.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Text registration</td><td>Start Twilio and US carrier (A2P 10DLC) registration now. It's paperwork, not code, and approval can take weeks.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Texts</td><td>Twilio texts from a queue, replies through a checked webhook, STOP and HELP honored, quiet hours.</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Staff email</td><td>The weekly "who to contact" digest to staff.</td><td class="size">S</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>WhatsApp</td><td>Needs Meta business verification and pre-approved message templates.</td><td class="size">M</td><td class="when"><span class="tag">Later</span></td></tr>
+</tbody>
+</table>
+
+<h3>F. Reports funders actually ask for</h3>
+<table>
+<thead><tr><th>Item</th><th>What it means</th><th class="size">Size</th><th class="when">When</th></tr></thead>
+<tbody>
+<tr><td>PDF export</td><td>A PDF of the report to attach to a grant report.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Funders and grants</td><td>Each nonprofit lists its funders and which programs each grant pays for, so one click gives that funder's numbers.</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Chosen metrics</td><td>Today's four headline numbers are fixed. Let a report pick from a set (kids served, attendance rate, sessions, hours, follow-up outcomes, demographics).</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Funder evidence link</td><td>A read-only link a funder can click to open any number's evidence.</td><td class="size">S</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Excel export</td><td>The same report as a spreadsheet.</td><td class="size">S</td><td class="when"><span class="tag">Later</span></td></tr>
+</tbody>
+</table>
+
+<h3>G. Security, privacy and paperwork</h3>
+<table>
+<thead><tr><th>Item</th><th>What it means</th><th class="size">Size</th><th class="when">When</th></tr></thead>
+<tbody>
+<tr><td>Front-door protection</td><td>Turnstile and rate limits on the public forms; WAF managed rules; checked webhooks.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>AI data terms</td><td>Children's names and sheet photos go to OpenAI today. Confirm OpenAI's terms (no training, retention) cover this, and send each model only what that step needs.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Legal documents</td><td>Privacy policy, terms of service, and a data agreement each nonprofit signs. Needs the company name (open question). Children's records can bring in FERPA when working with schools; have a lawyer review. This page isn't legal advice.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Audit trail</td><td>Every view, edit and export of a child's record is logged with who and when, and staff can't erase it.</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Export and delete</td><td>A nonprofit can download everything, or have everything deleted, photos and backups included. Photo retention period as a setting.</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+</tbody>
+</table>
+
+<h3>H. Billing</h3>
+<table>
+<thead><tr><th>Item</th><th>What it means</th><th class="size">Size</th><th class="when">When</th></tr></thead>
+<tbody>
+<tr><td>Price per program or site</td><td>Set the price per program or site, and what counts as one.</td><td class="size">S</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Stripe for nonprofits</td><td>Checkout, subscriptions billed by program or site count, and paying by invoice (many nonprofits can't use a card).</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Funder sponsorship</td><td>A funder pays one invoice that covers its sponsored nonprofits; their plans show "sponsored by".</td><td class="size">M</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Cost guardrails</td><td>Daily AI spend cap per nonprofit, and a message budget.</td><td class="size">S</td><td class="when"><span class="tag">Before charging</span></td></tr>
+</tbody>
+</table>
+
+<h3>I. Running it</h3>
+<table>
+<thead><tr><th>Item</th><th>What it means</th><th class="size">Size</th><th class="when">When</th></tr></thead>
+<tbody>
+<tr><td>Tests on what matters</td><td>There are none today. Cover the walls between nonprofits, sign-in, name matching and the report math.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Staging and releases</td><td>A staging Worker and database. Every push runs tests and deploys to staging first. One-step rollback.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Backups</td><td>Nightly export to R2, on top of D1's 30-day rewind, and one restore actually tested.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Alerts</td><td>Get told when errors spike, a sheet read fails, or emails stop going out.</td><td class="size">S</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Model fallbacks</td><td>Matching depends on the OpenAI Decisions API (gpt-6-luna). Queue and retry if it's down, or fall back to another model.</td><td class="size">S</td><td class="when"><span class="tag">Before charging</span></td></tr>
+<tr><td>Support</td><td>Help text per screen, "report a problem" in the app, a support inbox.</td><td class="size">S</td><td class="when"><span class="tag">Before charging</span></td></tr>
+</tbody>
+</table>
+
+<h3>J. Getting customers in the door</h3>
+<table>
+<thead><tr><th>Item</th><th>What it means</th><th class="size">Size</th><th class="when">When</th></tr></thead>
+<tbody>
+<tr><td>Real home page</td><td>attendclear.com opens on the hackathon explainer. It needs a product page for youth programs: what it does, "try the demo", "get early access". Pricing can wait.</td><td class="size">M</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Early-access follow-through</td><td>You get notified of each sign-up, and the person gets a welcome email.</td><td class="size">S</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Miami Foundation intros</td><td>Ask the Foundation and hackathon contacts for 1 to 3 grantees to pilot. Not code, but it sets the date.</td><td class="size">–</td><td class="when"><span class="tag p0">Month 1</span></td></tr>
+<tr><td>Funder page</td><td>A page for foundations: sponsor your grantees, get reports with evidence.</td><td class="size">S</td><td class="when"><span class="tag">Before charging</span></td></tr>
+</tbody>
+</table>
+
+<h2>5. Order of work</h2>
+<ol class="phases">
+  <li><b>Week 1: close the doors and line up pilots.</b> Lock or remove the public reset and dataset builder, add Turnstile, settle the three open questions, start text registration, and ask the Miami Foundation for intros.</li>
+  <li><b>Weeks 1 to 4: the Month 1 list.</b> Nonprofits and sign-in, the real clock, the demo split off, setup with your own programs and roster import with emails, the printed sheet, reading with retries, email to families with replies and unsubscribe, PDF report, tests, staging, backups, legal documents, and the new home page. This is a tight month for 33 items; anything that slips moves to week 5, not into a half-built pilot.</li>
+  <li><b>During the pilot: before charging.</b> Texts once registration clears, mentor accounts, funder accounts and sponsorship, Stripe billed per program or site, audit trail, export and delete, funder reports with chosen metrics, alerts, admin console.</li>
+  <li><b>Later.</b> WhatsApp, passkeys, live screens, Excel export, one private database per nonprofit.</li>
+</ol>
+
+<footer>Built from the AttendClear code at commit 16cef62, its README, the Nov 10 production infrastructure plan (reports/infrastructure), the original PRD, the live database on Dec 12, 2026, and Micah's answers to the Dec 12 interview. Sizes are rough estimates, not quotes.</footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AttendClear Production Plan</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#fbfbfd;--card:#fff;--ink:#0b0c10;--ink-2:#3d4150;--ink-3:#6e7385;--line:rgba(11,12,16,.09);
+  --accent:#4D6BFE;--accent-wash:rgba(77,107,254,.08);--warn:#b4540a;--warn-wash:rgba(180,84,10,.08);
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0c0d11;--card:#15171d;--ink:#f3f4f7;--ink-2:#c3c7d2;--ink-3:#8b90a0;--line:rgba(255,255,255,.1);
+  --accent:#8EA2FF;--accent-wash:rgba(142,162,255,.1);--warn:#f0a35e;--warn-wash:rgba(240,163,94,.1);
+}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1040px;margin:0 auto;padding:0 24px}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+h1,h2,h3{margin:0;letter-spacing:-.025em;font-weight:600}
+h1{font-size:clamp(36px,6vw,60px);line-height:1.04}
+h2{font-size:clamp(26px,3.6vw,34px);line-height:1.15}
+h3{font-size:17px;letter-spacing:-.01em}
+p{margin:0}
+.kicker{font-size:13px;font-weight:600;color:var(--accent);letter-spacing:.02em;text-transform:uppercase}
+.lede{font-size:clamp(17px,2vw,20px);color:var(--ink-2);max-width:720px;margin-top:20px}
+.muted{color:var(--ink-3)}
+section{padding:72px 0;border-top:1px solid var(--line)}
+header{padding:88px 0 64px}
+.sec-head{max-width:720px;margin-bottom:36px}
+.sec-head p{margin-top:12px;color:var(--ink-2);font-size:17px}
+
+/* hero numbers */
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin-top:56px;border-top:1px solid var(--line)}
+.stat{padding:24px 24px 0 0}
+.stat+.stat{padding-left:24px;border-left:1px solid var(--line)}
+.stat b{display:block;font-size:clamp(34px,5vw,48px);font-weight:600;letter-spacing:-.03em;line-height:1}
+.stat span{display:block;margin-top:10px;color:var(--ink-3);font-size:15px}
+
+/* gaps list */
+.rows{border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:220px minmax(0,1fr) minmax(0,1fr);gap:24px;padding:20px 0;border-bottom:1px solid var(--line)}
+.row .k{font-weight:600}
+.row .now{color:var(--ink-3)}
+.row-head{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--ink-3);padding:0 0 12px;border-bottom:none}
+.flag{display:inline-block;font-size:12px;font-weight:600;color:var(--warn);background:var(--warn-wash);border-radius:999px;padding:2px 10px;margin-left:6px;vertical-align:1px}
+
+/* architecture */
+.arch{display:grid;grid-template-columns:200px 1fr 200px;gap:20px;align-items:stretch}
+.lane{display:flex;flex-direction:column;gap:12px}
+.lane-title{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--ink-3);margin-bottom:4px}
+.node{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.node b{display:block;font-size:15px;font-weight:600}
+.node span{display:block;font-size:13.5px;color:var(--ink-3);margin-top:2px;line-height:1.45}
+.cf{border:1px solid var(--accent);border-radius:22px;padding:20px;background:var(--accent-wash);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;position:relative}
+.cf .lane-title{grid-column:1/-1;color:var(--accent)}
+.cf .wide{grid-column:1/-1}
+.outside .node{border-style:dashed}
+.arrow{display:none}
+
+/* stack table */
+.stack{border-top:1px solid var(--line)}
+.layer{display:grid;grid-template-columns:180px 220px minmax(0,1fr);gap:24px;padding:22px 0;border-bottom:1px solid var(--line)}
+.layer .name{font-weight:600}
+.layer .prod{color:var(--accent);font-weight:500}
+.layer .prod.ext{color:var(--ink-2)}
+.layer .why{color:var(--ink-2)}
+.layer .why small{display:block;color:var(--ink-3);font-size:14px;margin-top:6px}
+
+/* checklist */
+.checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 48px}
+.check{display:flex;gap:14px;padding:16px 0;border-bottom:1px solid var(--line)}
+.check svg{flex:none;margin-top:3px;color:var(--accent)}
+.check b{font-weight:600}
+.check p{color:var(--ink-2);font-size:15px;margin-top:2px}
+
+/* phases */
+.phases{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:48px}
+.phase .when{font-size:13px;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:.03em}
+.phase h3{margin-top:6px;font-size:21px}
+.phase ul{margin:16px 0 0;padding:0;list-style:none}
+.phase li{padding:10px 0;border-top:1px solid var(--line);color:var(--ink-2);font-size:15px}
+
+/* cost */
+.cost{border-top:1px solid var(--line)}
+.cost-row{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:24px;padding:16px 0;border-bottom:1px solid var(--line)}
+.cost-row .v{text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
+.cost-row .d{color:var(--ink-3);font-size:14px;margin-top:2px}
+.note{margin-top:20px;color:var(--ink-3);font-size:14px;max-width:720px}
+
+.callout{margin-top:28px;padding:18px 20px;border-radius:14px;background:var(--warn-wash);color:var(--ink-2);font-size:15px;max-width:820px}
+.callout b{color:var(--warn)}
+
+footer{padding:48px 0 80px;border-top:1px solid var(--line);color:var(--ink-3);font-size:14px}
+footer ol{padding-left:18px;margin:12px 0 0}
+footer li{margin:4px 0}
+
+@media (max-width:860px){
+  .arch{grid-template-columns:1fr}
+  .arrow{display:block;text-align:center;color:var(--ink-3);font-size:20px;line-height:1}
+  .lane.people,.lane.outside{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .lane.people .lane-title,.lane.outside .lane-title{grid-column:1/-1}
+  .row{grid-template-columns:1fr;gap:6px}
+  .row-head{display:none}
+  .row .now::before{content:"Today: ";font-weight:600;color:var(--ink-3)}
+  .row .next::before{content:"Production: ";font-weight:600;color:var(--ink)}
+  .layer{grid-template-columns:1fr;gap:4px}
+  .checks{grid-template-columns:1fr}
+  .phases{grid-template-columns:1fr;gap:40px}
+}
+@media (max-width:600px){
+  .wrap{padding:0 16px}
+  .br-wide{display:none}
+  header{padding:56px 0 44px}
+  section{padding:52px 0}
+  .stats{grid-template-columns:1fr}
+  .stat,.stat+.stat{padding:20px 0;border-left:none;border-bottom:1px solid var(--line)}
+  .cf{grid-template-columns:1fr;padding:16px}
+  .lane.people,.lane.outside{grid-template-columns:1fr}
+  .cost-row{grid-template-columns:1fr;gap:2px}
+  .cost-row .v{text-align:left}
+}
+</style>
+</head>
+<body>
+
+<header class="wrap">
+  <div class="kicker">AttendClear · Production plan</div>
+  <h1 style="margin-top:14px">From hackathon demo<br class="br-wide"> to a product nonprofits pay for.</h1>
+  <p class="lede">Everything below runs on Cloudflare except three things Cloudflare doesn't sell: text messages to families, card payments, and the OpenAI models. Those plug in from the same Worker.</p>
+  <div class="stats">
+    <div class="stat"><b>$5</b><span>Cloudflare base plan per month, covering the first customers</span></div>
+    <div class="stat"><b>1</b><span>Worker runs the whole app: pages, API, background jobs</span></div>
+    <div class="stat"><b>3</b><span>outside services: Twilio, Stripe, OpenAI</span></div>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Where it stands</div>
+      <h2 style="margin-top:10px">What the demo skips</h2>
+      <p>The live demo was built to show the idea. These are the gaps between it and a product holding real families' data.</p>
+    </div>
+    <div class="rows">
+      <div class="row row-head"><div>Area</div><div>Today</div><div>Production</div></div>
+      <div class="row"><div class="k">Sign-in</div><div class="now">None. Anyone with the link sees everything.</div><div class="next">Staff sign in with an email link or a passkey. Each person has a role.</div></div>
+      <div class="row"><div class="k">Customers</div><div class="now">One fictional nonprofit in one database.</div><div class="next">Many nonprofits, each walled off from the others.</div></div>
+      <div class="row"><div class="k">Open endpoints <span class="flag">Fix first</span></div><div class="now">Anyone can call “Reset demo” (wipes the data) or the dataset builder (spends AI credit).</div><div class="next">Demo-only routes exist only in a separate demo deployment.</div></div>
+      <div class="row"><div class="k">Sheet photos</div><div class="now">Stored in one bucket, read through the app with no sign-in check.</div><div class="next">Private per nonprofit. Served only to signed-in staff of that nonprofit.</div></div>
+      <div class="row"><div class="k">Clock</div><div class="now">Frozen at Wed Sep 23, 2026 for the story.</div><div class="next">Real time, in each nonprofit's time zone.</div></div>
+      <div class="row"><div class="k">Messages</div><div class="now">Drafted and marked “sent”. Nothing leaves the app.</div><div class="next">Real texts and emails, with replies coming back in.</div></div>
+      <div class="row"><div class="k">Backups</div><div class="now">Only the database's built-in 30-day rewind.</div><div class="next">Plus nightly exports to storage, and a tested restore.</div></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Architecture</div>
+      <h2 style="margin-top:10px">How the pieces connect</h2>
+      <p>People reach one Worker through Cloudflare's front door. The Worker reads and writes the data, hands slow work to background jobs, and calls the three outside services.</p>
+    </div>
+    <div class="arch">
+      <div class="lane people">
+        <div class="lane-title">People</div>
+        <div class="node"><b>Program staff</b><span>Phone and laptop. Snap sheets, make calls, run reports.</span></div>
+        <div class="node"><b>Mentors</b><span>Read-only view of their own kids.</span></div>
+        <div class="node"><b>Families</b><span>Public sign-up form. Reply to texts.</span></div>
+        <div class="node"><b>Your team</b><span>Admin console, support, billing.</span></div>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="cf">
+        <div class="lane-title">Cloudflare</div>
+        <div class="node wide"><b>Front door</b><span>attendclear.com · WAF managed rules · rate limits · Turnstile on public forms · Access in front of the admin console</span></div>
+        <div class="node wide"><b>Worker: the app</b><span>React pages and the API in one Worker. Sign-in, roles, and every request scoped to one nonprofit.</span></div>
+        <div class="node"><b>D1</b><span>Accounts, nonprofits, sign-ins, billing, attendance data</span></div>
+        <div class="node"><b>R2</b><span>Sheet photos, nightly backups, long-term logs</span></div>
+        <div class="node"><b>Workflows + Queues</b><span>Read a sheet step by step, send messages, retry on failure</span></div>
+        <div class="node"><b>Durable Objects</b><span>Live updates on screen; later, one private database per nonprofit</span></div>
+        <div class="node"><b>Workers AI + AI Gateway</b><span>Reads the handwriting; logs and caps model spend</span></div>
+        <div class="node"><b>Email Service + Cron</b><span>Sign-in links, invites, weekly digests on a schedule</span></div>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="lane outside">
+        <div class="lane-title">Outside Cloudflare</div>
+        <div class="node"><b>Twilio</b><span>Texts to families and their replies</span></div>
+        <div class="node"><b>Stripe</b><span>Subscriptions and invoices</span></div>
+        <div class="node"><b>OpenAI</b><span>Who-to-call decisions and message drafts</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">The stack</div>
+      <h2 style="margin-top:10px">Layer by layer</h2>
+      <p>What each piece does for AttendClear. Blue names are Cloudflare products.</p>
+    </div>
+    <div class="stack">
+      <div class="layer"><div class="name">Domain</div><div class="prod">Registrar · DNS</div><div class="why">attendclear.com is already registered at Cloudflare. Turn on DNSSEC and keep check.micahberkley.com as a redirect.</div></div>
+      <div class="layer"><div class="name">Front door</div><div class="prod">WAF · Rate Limiting · Turnstile</div><div class="why">Managed rules block common attacks. Rate limits on sign-in and sign-up stop guessing and floods. Turnstile stops bots on the public forms without a puzzle for real people.</div></div>
+      <div class="layer"><div class="name">App</div><div class="prod">Workers · Static Assets</div><div class="why">The current Worker stays the core. Add a separate staging Worker, and use gradual deployments so a bad release can be rolled back in one step.</div></div>
+      <div class="layer"><div class="name">Staff sign-in</div><div class="prod">Workers · D1 · Email Service</div><div class="why">Built into the Worker: an emailed sign-in link or a passkey, then a secure cookie. Roles are owner, staff and mentor.<small>Cloudflare Access is for internal tools, not customers, so it guards only your admin console and staging.</small></div></div>
+      <div class="layer"><div class="name">Customer data</div><div class="prod">D1, then Durable Objects</div><div class="why">Launch with one database where every row carries its nonprofit's ID, and every query adds that ID from the signed-in session, never from the browser.<small>Once customers ask for stronger separation, move each nonprofit into its own Durable Object, which holds its own private SQLite database. Accounts and billing stay in D1.</small></div></div>
+      <div class="layer"><div class="name">Photos</div><div class="prod">R2</div><div class="why">The bucket stays private, with one folder per nonprofit. The Worker checks who is asking before it streams a photo. A lifecycle rule deletes raw photos after the retention period each nonprofit picks.</div></div>
+      <div class="layer"><div class="name">Sheet reading</div><div class="prod">Workflows · Workers AI</div><div class="why">Each snapped sheet becomes a workflow: read the handwriting, check names against the roster, score who needs a call, save. A step that fails retries on its own instead of losing the sheet.</div></div>
+      <div class="layer"><div class="name">AI spend</div><div class="prod">AI Gateway</div><div class="why">Logs every model call, caches repeats and caps spend per day.<small>The OpenAI Decisions call didn't pass through the gateway cleanly in testing, so it calls OpenAI directly today. Revisit when the gateway supports it.</small></div></div>
+      <div class="layer"><div class="name">Live screens</div><div class="prod">Durable Objects</div><div class="why">One object per nonprofit pushes changes to every open screen over a WebSocket, replacing today's refresh every 5 seconds.</div></div>
+      <div class="layer"><div class="name">Messages</div><div class="prod">Queues · Email Service</div><div class="why">Outgoing messages go into a queue, so a slow provider never blocks the app. Email goes out through Cloudflare Email Service.</div></div>
+      <div class="layer"><div class="name">Text messages</div><div class="prod ext">Twilio (outside)</div><div class="why">Cloudflare doesn't send SMS. The queue calls Twilio; replies come back to a Worker route that checks Twilio's signature before accepting them.</div></div>
+      <div class="layer"><div class="name">Billing</div><div class="prod ext">Stripe (outside)</div><div class="why">Stripe Checkout for subscriptions. Stripe's webhooks update the nonprofit's plan in D1, after a signature check.</div></div>
+      <div class="layer"><div class="name">Scheduled jobs</div><div class="prod">Cron Triggers</div><div class="why">Already running once a day. Add: recompute who needs a call, send weekly digests, export each nonprofit's data to R2 every night.</div></div>
+      <div class="layer"><div class="name">Secrets</div><div class="prod">Worker secrets · Secrets Store</div><div class="why">API keys live as encrypted Worker secrets, never in code. Secrets Store (in beta) can later hold keys shared across Workers.</div></div>
+      <div class="layer"><div class="name">Monitoring</div><div class="prod">Workers Logs · Logpush · Notifications</div><div class="why">Workers Logs keeps 7 days for debugging. Logpush copies logs to R2 for a longer audit trail. Notifications alert you on error spikes.</div></div>
+      <div class="layer"><div class="name">Releases</div><div class="prod">Wrangler <span class="prod ext">· GitHub Actions</span></div><div class="why">Every push runs the tests, deploys to staging and applies database changes there first. Production deploys only after staging passes.</div></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Security</div>
+      <h2 style="margin-top:10px">What “secure” means here</h2>
+      <p>The app holds names, phone numbers and attendance for children and families. These are the rules every release has to keep.</p>
+    </div>
+    <div class="checks">
+      <div class="check"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg><div><b>Walls between nonprofits</b><p>The nonprofit comes from the session on the server. A request can never name another nonprofit's ID and get its data.</p></div></div>
+      <div class="check"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg><div><b>Least access</b><p>Mentors see only their own kids. Only owners can export data, invite staff or change billing.</p></div></div>
+      <div class="check"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg><div><b>Safe sessions</b><p>Cookies the page's scripts can't read, sent only over HTTPS, short-lived, and revoked on sign-out.</p></div></div>
+      <div class="check"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg><div><b>An audit trail</b><p>Every view, edit and export of a child's record is logged with who and when, and staff can't erase it.</p></div></div>
+      <div class="check"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg><div><b>No public photos</b><p>Sheet photos never get a public link. Each view passes a sign-in check first.</p></div></div>
+      <div class="check"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg><div><b>Least data to AI</b><p>Each model call gets only what that step needs. Vision runs on Workers AI inside Cloudflare.</p></div></div>
+      <div class="check"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg><div><b>Export and delete</b><p>A nonprofit can download all of its data, or have it deleted, including photos and backups after they expire.</p></div></div>
+      <div class="check"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg><div><b>Checked webhooks</b><p>Twilio and Stripe calls are accepted only with a valid signature.</p></div></div>
+    </div>
+    <div class="callout"><b>Paperwork, not code:</b> children's records may bring in FERPA when you work with schools, and COPPA questions if children ever fill in forms themselves. Before the first paying customer, have a lawyer review a privacy policy, terms, and a data agreement each nonprofit signs. This page isn't legal advice.</div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Order of work</div>
+      <h2 style="margin-top:10px">What to build, and when</h2>
+    </div>
+    <div class="phases">
+      <div class="phase"><div class="when">Before Nov 17</div><h3>Safe for early testers</h3><ul>
+        <li>Move Reset and the dataset builder to a demo-only deployment</li>
+        <li>Staff sign-in by email link</li>
+        <li>Nonprofit ID on every table and query</li>
+        <li>Photos served only after a sign-in check</li>
+        <li>Turnstile and rate limits on public forms</li>
+        <li>Staging Worker and nightly backups</li>
+      </ul></div>
+      <div class="phase"><div class="when">First month</div><h3>Real work, real messages</h3><ul>
+        <li>Roles, invites and passkeys</li>
+        <li>Audit trail of who viewed what</li>
+        <li>Sheet reading as a workflow with retries</li>
+        <li>Texts through Twilio; email through Email Service</li>
+        <li>Stripe subscriptions</li>
+      </ul></div>
+      <div class="phase"><div class="when">Months 2 to 3</div><h3>Ready to scale</h3><ul>
+        <li>One private database per nonprofit</li>
+        <li>Live screen updates over WebSockets</li>
+        <li>Long-term logs in R2 and error alerts</li>
+        <li>Data export and deletion in the app</li>
+        <li>Written security and incident policies</li>
+      </ul></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Cost</div>
+      <h2 style="margin-top:10px">What Cloudflare charges</h2>
+      <p>Published Workers Paid prices. For the first few dozen nonprofits, nearly all usage fits inside what the base plan includes.</p>
+    </div>
+    <div class="cost">
+      <div class="cost-row"><div>Workers Paid plan<div class="d">Includes 10 million requests and 30 million CPU ms a month</div></div><div class="v">$5.00 / month</div></div>
+      <div class="cost-row"><div>D1 database<div class="d">25 billion rows read, 50 million rows written and 5 GB included; then $0.75 per GB-month</div></div><div class="v">Included</div></div>
+      <div class="cost-row"><div>R2 photo storage<div class="d">Standard storage price; the demo's sheet photos average about 0.27 MB</div></div><div class="v">$0.015 / GB-month</div></div>
+      <div class="cost-row"><div>Email Service<div class="d">3,000 emails a month included</div></div><div class="v">$0.35 / 1,000 after</div></div>
+      <div class="cost-row"><div>Queues<div class="d">1 million operations included</div></div><div class="v">$0.40 / million after</div></div>
+      <div class="cost-row"><div>AI calls (Workers AI + OpenAI)<div class="d">The demo's own log: 39 calls cost $0.1399 in total</div></div><div class="v">≈ $0.0036 / call</div></div>
+      <div class="cost-row"><div>attendclear.com<div class="d">Cloudflare Registrar, at cost</div></div><div class="v">$11.17 / year</div></div>
+    </div>
+    <p class="note">Twilio, Stripe and OpenAI bill separately by usage. Cloudflare's Zero Trust (Access) pricing came from third-party trackers, which list a free tier for small teams; check it on cloudflare.com before relying on it.</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    Prepared Nov 10, 2026 for AttendClear. Prices checked against Cloudflare's docs that day.
+    <ol>
+      <li><a href="https://developers.cloudflare.com/workers/platform/pricing/">Workers, D1, R2, Durable Objects, Queues and Workers Logs pricing</a></li>
+      <li><a href="https://developers.cloudflare.com/d1/platform/limits/">D1 limits and 30-day Time Travel</a></li>
+      <li><a href="https://developers.cloudflare.com/email-service/platform/pricing/">Email Service pricing</a></li>
+      <li><a href="https://developers.cloudflare.com/secrets-store/integrations/workers/">Secrets Store with Workers (beta)</a></li>
+      <li><a href="https://costbench.com/software/business-vpn/cloudflare-zero-trust/free-plan/">Zero Trust free plan (third-party summary)</a></li>
+    </ol>
+  </div>
+</footer>
+</body>
+</html>
