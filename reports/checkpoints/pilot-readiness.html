@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AttendClear · Pilot Readiness Review</title>
+<style>
+  :root {
+    --ink: #111318;
+    --ink-2: #4b5563;
+    --ink-3: #6b7280;
+    --line: #e5e7eb;
+    --soft: #f6f7fb;
+    --accent: #4D6BFE;
+    --good: #15803d;
+    --good-bg: #dcfce7;
+    --warn: #b45309;
+    --warn-bg: #fef3c7;
+    --info: #1d4ed8;
+    --info-bg: #dbeafe;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    color: var(--ink);
+    background: #ffffff;
+  }
+  main {
+    max-width: 1040px;
+    margin: 0 auto;
+    padding: 56px 24px 88px;
+  }
+  .eyebrow {
+    font-size: 12px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--accent);
+    font-weight: 700;
+  }
+  h1 {
+    font-size: 38px;
+    line-height: 1.15;
+    margin: 8px 0 12px;
+    letter-spacing: -.025em;
+  }
+  h2 {
+    font-size: 24px;
+    margin: 56px 0 12px;
+    letter-spacing: -.015em;
+  }
+  h3 {
+    font-size: 17px;
+    margin: 32px 0 8px;
+    letter-spacing: -.01em;
+  }
+  p.lede {
+    font-size: 18px;
+    color: var(--ink-2);
+    max-width: 780px;
+    margin: 0;
+  }
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+    margin: 32px 0;
+    padding: 24px 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .stat {
+    background: var(--soft);
+    border-radius: 14px;
+    padding: 18px 20px;
+  }
+  .stat b {
+    display: block;
+    font-size: 34px;
+    line-height: 1.05;
+    letter-spacing: -.02em;
+  }
+  .stat span {
+    display: block;
+    color: var(--ink-2);
+    font-size: 13px;
+    margin-top: 6px;
+  }
+  .gates {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin: 16px 0 8px;
+  }
+  .gate-card {
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px 20px;
+    background: #fff;
+  }
+  .gate-card .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .gate-card b {
+    font-size: 15px;
+  }
+  .gate-card p {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 14px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 10px 0 24px;
+    font-size: 14px;
+  }
+  th {
+    text-align: left;
+    font-weight: 600;
+    font-size: 11px;
+    letter-spacing: .07em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    padding: 10px 12px 10px 0;
+    border-bottom: 1px solid var(--ink);
+  }
+  td {
+    padding: 12px 12px 12px 0;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  td.col-item {
+    font-weight: 600;
+    width: 22%;
+  }
+  td.col-status {
+    width: 15%;
+    white-space: nowrap;
+  }
+  td.col-ms {
+    width: 9%;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  td.col-ev {
+    color: var(--ink-2);
+  }
+  .badge {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 2px 9px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .badge.done { background: var(--good-bg); color: var(--good); }
+  .badge.partial { background: var(--warn-bg); color: var(--warn); }
+  .badge.human { background: var(--info-bg); color: var(--info); }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.5px;
+    background: var(--soft);
+    padding: 1px 5px;
+    border-radius: 5px;
+    color: var(--ink);
+  }
+  a {
+    color: var(--accent);
+    text-decoration: none;
+  }
+  a:hover {
+    text-decoration: underline;
+  }
+  .shot-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 12px;
+  }
+  .shot-box {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+    background: var(--soft);
+    font-size: 13.5px;
+  }
+  .shot-box b {
+    display: block;
+    margin-bottom: 4px;
+  }
+  .shot-box span {
+    color: var(--ink-2);
+  }
+  footer {
+    margin-top: 64px;
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+    font-size: 13px;
+    color: var(--ink-3);
+  }
+  @media (max-width: 780px) {
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .gates { grid-template-columns: 1fr; }
+    .shot-grid { grid-template-columns: 1fr; }
+    h1 { font-size: 28px; }
+    table, thead, tbody, tr, td, th { display: block; width: 100% !important; }
+    thead { display: none; }
+    tr { padding: 12px 0; border-bottom: 1px solid var(--line); }
+    td { border: 0; padding: 3px 0; white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="eyebrow">AttendClear · M8 Pilot Readiness Review · December 12, 2026</div>
+  <h1>Month 1 Pilot Readiness Report</h1>
+  <p class="lede">Item by item audit of all 33 Month 1 requirements from <code>reports/production-inventory/index.html</code> across milestones M0 through M8 on branch <code>production</code>. Live <code>attendclear.com</code> remains untouched on <code>main</code> pending the four held launch GATEs below.</p>
+
+  <div class="stats">
+    <div class="stat"><b>27 / 33</b><span>Month 1 items complete and verified</span></div>
+    <div class="stat"><b>4</b><span>Built on staging, held at human GATEs</span></div>
+    <div class="stat"><b>2</b><span>Human action items (Twilio, intros)</span></div>
+    <div class="stat"><b>37 / 37</b><span>Vitest tests passing across 11 files</span></div>
+  </div>
+
+  <h2>Held GATEs Awaiting Approval</h2>
+  <p style="color: var(--ink-2); margin-top: 0;">All staging code, migrations, tests, and screenshots are ready. None of the four production changes below were executed automatically.</p>
+  <div class="gates">
+    <div class="gate-card">
+      <div class="top"><b>GATE 1 · Cloudflare WAF Managed Rules</b><span class="badge partial">Held</span></div>
+      <p>Zone <code>attendclear.com</code> is on the Free plan. Approve enabling Free Managed Ruleset now or upgrading to Pro ($20/mo) for Cloudflare Managed Ruleset + OWASP Core Ruleset (PL1, Threshold 40) with a Skip Exception on <code>POST /api/sheets/upload</code>.</p>
+    </div>
+    <div class="gate-card">
+      <div class="top"><b>GATE 2 · Product Home Page Preview</b><span class="badge partial">Held</span></div>
+      <p>Review full-page 1440px and 375px previews at <a href="M8/home-1440.png">M8/home-1440.png</a> and <a href="M8/home-375.png">M8/home-375.png</a> before publishing <code>/</code> live on <code>attendclear.com</code>.</p>
+    </div>
+    <div class="gate-card">
+      <div class="top"><b>GATE 3 · Legal Review and Company Name</b><span class="badge partial">Held</span></div>
+      <p>Draft Privacy Policy (<a href="M8/privacy-1440.png">/privacy</a>), Terms of Service (<a href="M8/terms-1440.png">/terms</a>), and Nonprofit DPA (<code>docs/legal/dpa.md</code>) use temporary name <code>AttendClear</code> / <code>[COMPANY NAME]</code>. Attorney review and legal entity name are required before real family data enters production.</p>
+    </div>
+    <div class="gate-card">
+      <div class="top"><b>GATE 4 · Production Cutover</b><span class="badge partial">Held</span></div>
+      <p>Provision <code>attendclear-prod</code> D1, <code>attendclear-photos</code> R2, and production Queues, apply migrations <code>0001</code> through <code>0009</code>, deploy product to <code>attendclear.com</code>, and confirm demo continues serving at <code>demo.attendclear.com</code>.</p>
+    </div>
+  </div>
+
+  <h2>33-Item Month 1 Checklist Audit</h2>
+
+  <h3>A. Turn the demo into a product (5 items)</h3>
+  <table>
+    <thead><tr><th>Item</th><th>Status</th><th>Milestone</th><th>Evidence</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="col-item">1. Real clock</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M3</td>
+        <td class="col-ev">Real org IANA time zone clock in <code>worker/lib/util.ts</code> (<code>todayISO</code>, <code>nowISO</code>, <code>localHour</code>) and hourly cron (<code>0 * * * *</code>) running per-org 6:00 am jobs. Verified by <code>test/clock-and-report.test.ts</code> and staging deploy <code>17d61d91</code>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">2. Split demo from product</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M1</td>
+        <td class="col-ev">Fail-closed <code>APP_MODE</code> separation in <code>worker/index.ts</code> and <code>src/mode.ts</code>. Demo routes (<code>/api/demo/*</code>, <code>/api/scenarios</code>, <code>/api/sheets/samples</code>) are absent (<code>404</code>) in product mode; <code>attendclear-demo</code> live on <code>demo.attendclear.com</code> (<code>200</code>). Verified by <code>test/modes.test.ts</code>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">3. Remove hard-coded names</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M3</td>
+        <td class="col-ev">Moved org name, office phone, staff name, site labels, and programs to D1 settings. Verified zero <code>Tidepath</code> or <code>Marisol</code> across 9 product API routes in <code>test/clock-and-report.test.ts</code> and 90+ automated visual checks across M3 through M8.</td>
+      </tr>
+      <tr>
+        <td class="col-item">4. Any reporting period</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M3</td>
+        <td class="col-ev">Dynamic fiscal quarters from <code>organizations.fiscal_year_start_month</code> plus custom <code>?start=&amp;end=</code> date ranges in <code>worker/lib/periods.ts</code> and <code>src/pages/Report.tsx</code>. Verified across two quarters and a custom range in <code>test/clock-and-report.test.ts</code>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">5. Empty state</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M3</td>
+        <td class="col-ev">Calm plain-English empty states with one next step on Today, Calls, People, Report, Snap, and Integrations; zero <code>NaN</code>. Verified visually in 12 screenshots at <a href="M3/today-1440.png">M3/today-1440.png</a> through <code>M3/snap-375.png</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>B. Accounts and walls between nonprofits (4 items)</h3>
+  <table>
+    <thead><tr><th>Item</th><th>Status</th><th>Milestone</th><th>Evidence</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="col-item">6. Nonprofits in the data</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M2</td>
+        <td class="col-ev"><code>migrations/0006_orgs_and_auth.sql</code> adds <code>organizations</code>, <code>users</code>, <code>memberships</code>, and server-enforced <code>org_id</code> across all 19 tenant tables. <code>test/isolation.test.ts</code> proves 30 cross-org single-resource routes return <code>404</code> and 16 list/export routes leak zero rows.</td>
+      </tr>
+      <tr>
+        <td class="col-item">7. Sign-in</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M2</td>
+        <td class="col-ev">Passwordless emailed one-time links (SHA-256 hashed tokens, 15m TTL), <code>HttpOnly; SameSite=Lax; Secure</code> 30-day sliding cookie sessions, logout revocation, and IP/email rate limits. Verified by <code>test/auth.test.ts</code> and <a href="M8/signin-1440.png">M8/signin-1440.png</a>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">8. Invite staff</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M2</td>
+        <td class="col-ev">Owner-only staff email invites (<code>owner</code> and <code>staff</code> roles, schema ready for <code>mentor</code>), 7-day expiry, revoke, and atomic acceptance in <code>worker/lib/auth.ts</code> and <code>src/pages/Team.tsx</code>. Verified by <code>test/auth.test.ts</code> (staff <code>403</code>, cross-org revoke <code>404</code>).</td>
+      </tr>
+      <tr>
+        <td class="col-item">9. Private photos</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M2</td>
+        <td class="col-ev">R2 keys scoped to <code>org/&lt;orgId&gt;/uploads/...</code>; <code>GET /api/photos/*</code> requires session membership, blocks path traversal (<code>404</code>), and sets <code>Cache-Control: private, no-store</code>. Verified by <code>test/isolation.test.ts</code> (signed-out <code>401</code>, Org A reading Org B photo <code>404</code>).</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>C. Setup for a new nonprofit (4 items)</h3>
+  <table>
+    <thead><tr><th>Item</th><th>Status</th><th>Milestone</th><th>Evidence</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="col-item">10. Setup wizard</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M4</td>
+        <td class="col-ev">4-step owner onboarding wizard (<code>/setup</code>: Organization, Programs, Sites, Invite team) with auto-redirect for new orgs plus editable <code>/settings</code>. Verified E2E and in 10 screenshots (<a href="M4/setup-step1-org-1440.png">M4/setup-step1-org-1440.png</a> through <a href="M4/settings-375.png">M4/settings-375.png</a>).</td>
+      </tr>
+      <tr>
+        <td class="col-item">11. Your own programs</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M4</td>
+        <td class="col-ev"><code>migrations/0007_programs_sites_imports.sql</code> removed the 3-value program CHECK constraint and added per-org <code>programs</code> and <code>sites</code> tables with rename/archive CRUD. Verified by <code>test/setup-and-roster.test.ts</code> and <a href="M4/people-1440.png">M4/people-1440.png</a>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">12. Roster import</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M4</td>
+        <td class="col-ev">RFC-4180 CSV parser, automatic column matching, deterministic duplicate preview (zero AI calls), missing-email notice, and 24-hour FK-safe undo in <code>worker/lib/imports.ts</code> and <code>src/pages/RosterImport.tsx</code>. Verified on a 40-row messy CSV in <code>test/setup-and-roster.test.ts</code> and <a href="M4/import-preview-1440.png">M4/import-preview-1440.png</a>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">13. Printed sign-in sheet</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M5</td>
+        <td class="col-ev">US-Letter print-styled sheet (<code>/snap/print</code>) with pre-printed roster names, blank walk-in rows, <code>HERE</code> checkboxes, and vector SVG QR code (<code>AC1|o=...|sh=...|p=...|s=...|d=...</code>) read first by the sheet reader. Verified by <code>test/workflow-and-sheets.test.ts</code>, <a href="M5/print-sheet-1440.png">M5/print-sheet-1440.png</a>, and <a href="M5/print-sheet-letter-print.png">M5/print-sheet-letter-print.png</a>.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>D. The core loop, hardened (4 items)</h3>
+  <table>
+    <thead><tr><th>Item</th><th>Status</th><th>Milestone</th><th>Evidence</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="col-item">14. Snap from a phone</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M5</td>
+        <td class="col-ev">Installable PWA manifest (<code>public/manifest.webmanifest</code>, 192px and 512px PNG icons, <code>apple-touch-icon</code>) and direct rear-camera <code>capture="environment"</code> button on <code>/snap</code>. Verified via HTTP icon/manifest checks and <a href="M5/snap-start-375.png">M5/snap-start-375.png</a>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">15. Reading that can't lose a sheet</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M5</td>
+        <td class="col-ev">Durable 5-step Cloudflare Workflow (<code>SheetReadWorkflow</code>, deployed as <code>attendclear-sheet-read-staging</code>) with exponential step retries plus pre-upload blur/crop retake prompt (<code>src/lib/photoCheck.ts</code>). Forced-failure retry proven in <code>test/workflow-and-sheets.test.ts</code>; retake card and QR workflow verified in <a href="M5/snap-retake-warning-1440.png">M5/snap-retake-warning-1440.png</a> and <a href="M5/snap-review-qr-1440.png">M5/snap-review-qr-1440.png</a>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">16. No-photo path</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M5</td>
+        <td class="col-ev">Manual tap attendance (<code>/snap/manual</code>, <code>POST /api/sessions/manual</code>) with 44px thumb-friendly Here/Missed/Unclear pills and Mark all here shortcut. Verified by <code>test/workflow-and-sheets.test.ts</code>, <a href="M5/snap-manual-375.png">M5/snap-manual-375.png</a>, and <a href="M5/snap-manual-saved-1440.png">M5/snap-manual-saved-1440.png</a>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">17. Basic roster changes</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M4</td>
+        <td class="col-ev">Add kid modal (<code>POST /api/kids</code>), edit kid/family details, and soft-exit from program (<code>POST /api/kids/:id/exit</code>) keeping full <code>kid_status_history</code>. Verified by <code>test/setup-and-roster.test.ts</code>, <a href="M4/people-add-kid-1440.png">M4/people-add-kid-1440.png</a>, and <a href="M4/kid-exit-modal-1440.png">M4/kid-exit-modal-1440.png</a>.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>E. Messages to families: email now, texts coming soon (6 items)</h3>
+  <table>
+    <thead><tr><th>Item</th><th>Status</th><th>Milestone</th><th>Evidence</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="col-item">18. Email to families</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M6</td>
+        <td class="col-ev">Queued outbound email via Cloudflare Queues (<code>attendclear-outbound-staging</code> + DLQ) and Cloudflare Email Service (<code>hello@attendclear.com</code> with nonprofit display name), showing Queued/Sent/Bounced/Failed status. Verified by <code>test/email-messaging.test.ts</code> and <a href="M6/calls-email-draft-1440.png">M6/calls-email-draft-1440.png</a>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">19. Replies come back</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M6</td>
+        <td class="col-ev">Cloudflare Email Routing enabled on <code>reply.attendclear.com</code> with catch-all rule bound to <code>attendclear-staging</code>; Worker <code>email()</code> parses RFC-5322 via <code>postal-mime</code>, strips quotes, and attaches replies to family and follow-up threads. Verified by <code>test/email-messaging.test.ts</code> and <a href="M6/calls-thread-reply-1440.png">M6/calls-thread-reply-1440.png</a>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">20. Sending records</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M2, M6</td>
+        <td class="col-ev">SPF, DKIM (<code>cf-bounce._domainkey.attendclear.com</code>), DMARC (<code>_dmarc.attendclear.com</code>), and <code>reply.attendclear.com</code> MX/SPF DNS records published and verified <code>status: ready</code> on Cloudflare Email Sending and Email Routing. Logged in <code>docs/handoff/progress.md</code>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">21. Unsubscribe and consent</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M6</td>
+        <td class="col-ev">RFC 8058 <code>List-Unsubscribe</code> + <code>List-Unsubscribe-Post</code> headers, instant public <code>GET/POST /unsubscribe/:token</code>, double-checked opt-out guard in Queue consumer, and staff consent card on FamilyDetail (<code>POST /api/families/:id/consent</code>). Verified by <code>test/email-messaging.test.ts</code>, <a href="M6/unsubscribe-page-1440.png">M6/unsubscribe-page-1440.png</a>, and <a href="M6/family-consent-1440.png">M6/family-consent-1440.png</a>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">22. "Texts coming soon"</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M6</td>
+        <td class="col-ev">Muted <code>Text: coming soon</code> button in Calls, <code>400 channel_coming_soon</code> API guard in product mode, and amber <code>Call them</code> badges on Today and Calls for families without email or unsubscribed. Verified in <a href="M6/calls-no-email-1440.png">M6/calls-no-email-1440.png</a> and <a href="M6/today-calls-1440.png">M6/today-calls-1440.png</a>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">23. Text registration</td>
+        <td class="col-status"><span class="badge human">Human action</span></td>
+        <td class="col-ms">M6</td>
+        <td class="col-ev">Twilio A2P 10DLC registration requires business owner EIN, fee payment, and Trust Hub submission. Exact fee schedule, required legal identity fields, opt-in flow, and sample messages prepared in <code>docs/handoff/progress.md</code> (<code>QUESTION 2</code>).</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>F. Reports funders actually ask for (1 item)</h3>
+  <table>
+    <thead><tr><th>Item</th><th>Status</th><th>Milestone</th><th>Evidence</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="col-item">24. PDF export</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M7</td>
+        <td class="col-ev">Server-side US-Letter PDF export (<code>GET /api/report/export.pdf</code>) using dynamically imported <code>pdf-lib</code> (Helvetica, 6 ms Worker startup). Verified byte-level parse across two periods in <code>test/security-and-backup.test.ts</code> and 100% visual match against <a href="M7/report-screen-1440.png">M7/report-screen-1440.png</a> in <a href="M7/sample-report.pdf">M7/sample-report.pdf</a>.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>G. Security, privacy and paperwork (3 items)</h3>
+  <table>
+    <thead><tr><th>Item</th><th>Status</th><th>Milestone</th><th>Evidence</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="col-item">25. Front-door protection</td>
+        <td class="col-status"><span class="badge partial">Partial · GATE 1</span></td>
+        <td class="col-ms">M0, M7</td>
+        <td class="col-ev">D1 rate limits live on demo and product auth/public routes (M0/M2); managed Cloudflare Turnstile (<code>0x4AAAAAAGsXmcQ0JO_2nPpl</code>) with fail-closed token/action/hostname Siteverify live on staging (<code>test/security-and-backup.test.ts</code>, <a href="M7/signin-turnstile-1440.png">M7/signin-turnstile-1440.png</a>). Enabling Cloudflare WAF Managed Rulesets is held at <strong>GATE 1</strong>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">26. AI data terms</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M7</td>
+        <td class="col-ev">Verified OpenAI and Workers AI no-training and retention terms on Dec 12, 2026 (logged with source URLs in <code>docs/handoff/progress.md</code>). Added <code>store: false</code> on every OpenAI <code>/v1/responses</code> call, bypassed AI Gateway logging in product mode, and trimmed unnecessary student fields from prompts. Verified in <code>test/security-and-backup.test.ts</code>. (Micah to confirm OpenAI dashboard sharing toggles and self-serve DPA.)</td>
+      </tr>
+      <tr>
+        <td class="col-item">27. Legal documents</td>
+        <td class="col-status"><span class="badge partial">Partial · GATE 3</span></td>
+        <td class="col-ms">M8</td>
+        <td class="col-ev">Plain-English DRAFT Privacy Policy (<code>/privacy</code>, <a href="M8/privacy-1440.png">M8/privacy-1440.png</a>), Terms of Service (<code>/terms</code>, <a href="M8/terms-1440.png">M8/terms-1440.png</a>), and Nonprofit DPA (<code>docs/legal/dpa.md</code>) cover COPPA, FERPA, AI subprocessors, and retention/export/deletion. Held at <strong>GATE 3</strong> for attorney review and final company name.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>I. Running it (3 items)</h3>
+  <table>
+    <thead><tr><th>Item</th><th>Status</th><th>Milestone</th><th>Evidence</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="col-item">28. Tests on what matters</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M1 to M8</td>
+        <td class="col-ev">Vitest + <code>@cloudflare/vitest-plugin</code> (<code>maxWorkers: 2</code>) passing <strong>37/37 tests across 11 files</strong>: tenant isolation (30 cross-org routes), auth/invites, real clock/report periods, CSV import/undo, Workflow retries/QR/manual attendance, Queue email/unsubscribe/inbound replies, PDF/Turnstile/backup-restore, and M8 early-access alerts.</td>
+      </tr>
+      <tr>
+        <td class="col-item">29. Staging and releases</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M1 to M8</td>
+        <td class="col-ev">Dedicated <code>attendclear-staging</code> Worker, D1, R2, Workflow, and Queues live at <code>staging.attendclear.com</code> behind Cloudflare Access (<code>302</code> to <code>theaimogul.cloudflareaccess.com</code>, <code>workers_dev: false</code>). GitHub Actions workflow in <code>.github/workflows/ci.yml</code> (optional deploy secrets noted in <code>QUESTION 1</code>).</td>
+      </tr>
+      <tr>
+        <td class="col-item">30. Backups</td>
+        <td class="col-status"><span class="badge done">Done</span></td>
+        <td class="col-ms">M7</td>
+        <td class="col-ev">Nightly per-org JSON export (20 tenant tables + SHA-256 checksum) to R2 <code>backups/org/&lt;orgId&gt;/&lt;date&gt;.json</code> plus owner-only Settings <code>Back up now</code> UI (<a href="M7/settings-backups-1440.png">M7/settings-backups-1440.png</a>). Full checksum verification and FK-safe restore into a fresh org proven in <code>test/security-and-backup.test.ts</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>J. Getting customers in the door (3 items)</h3>
+  <table>
+    <thead><tr><th>Item</th><th>Status</th><th>Milestone</th><th>Evidence</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="col-item">31. Real home page</td>
+        <td class="col-status"><span class="badge partial">Partial · GATE 2/4</span></td>
+        <td class="col-ms">M8</td>
+        <td class="col-ev">Restrained youth-program product home page built on <code>/</code> (<code>src/pages/Home.tsx</code>) with 3 steps, link to <code>demo.attendclear.com</code>, Sign in, built-in Early access form, and Draft legal footer. Visually verified at <a href="M8/home-1440.png">M8/home-1440.png</a> and <a href="M8/home-375.png">M8/home-375.png</a>. Held at <strong>GATE 2</strong> and <strong>GATE 4</strong> before publishing to <code>attendclear.com</code>.</td>
+      </tr>
+      <tr>
+        <td class="col-item">32. Early-access follow-through</td>
+        <td class="col-status"><span class="badge partial">Partial</span></td>
+        <td class="col-ms">M8</td>
+        <td class="col-ev">Real submissions to <code>POST /api/early-testers</code> save to D1 and send an instant alert email to <code>micahberkley@gmail.com</code> (honeypots ignored; tested in <code>test/m8-launch-readiness.test.ts</code>). Automated welcome email to external sign-up addresses is deferred until launch approval so staging never emails outside Micah's confirmed test inbox.</td>
+      </tr>
+      <tr>
+        <td class="col-item">33. Miami Foundation intros</td>
+        <td class="col-status"><span class="badge human">Human action</span></td>
+        <td class="col-ms">Pilot</td>
+        <td class="col-ev">Non-code outreach handled by Micah to connect 1 to 3 youth-program grantees once GATEs 1 through 4 are approved.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Visual QA Checkpoint Archive</h2>
+  <p style="color: var(--ink-2); margin-top: 0;">Every milestone screen was captured at 1440px desktop and 375px mobile in headless Chrome and verified for zero Fraunces font, zero dash punctuation, zero Tidepath or Marisol leakage in product mode, zero horizontal overflow, and zero console or runtime errors.</p>
+  <div class="shot-grid">
+    <div class="shot-box"><b>M3 · Empty States &amp; Clock (12 shots)</b><span><code>reports/checkpoints/M3/</code> · SignIn, Today, Calls, People, Report, Snap at 1440px and 375px.</span></div>
+    <div class="shot-box"><b>M4 · Setup, CSV &amp; Roster (30 shots)</b><span><code>reports/checkpoints/M4/</code> · All 4 setup steps, Settings, 40-row CSV match/preview/saved, People, Add kid, KidProfile, Exit modal, FamilyDetail.</span></div>
+    <div class="shot-box"><b>M5 · QR Sheets &amp; Manual (16 shots)</b><span><code>reports/checkpoints/M5/</code> · Snap camera, retake warning, PrintSheet + US-Letter <code>@media print</code>, QR review workflow, Manual tap attendance.</span></div>
+    <div class="shot-box"><b>M6 · Family Email (14 shots)</b><span><code>reports/checkpoints/M6/</code> · Calls (email draft, no email, unsubscribed, reply thread), Today badges, Family consent, public <code>/unsubscribe</code>.</span></div>
+    <div class="shot-box"><b>M7 · PDF, Turnstile &amp; Backups (8 shots + PDF)</b><span><code>reports/checkpoints/M7/</code> · On-screen Report, 2-page <code>sample-report.pdf</code>, Settings backups, SignIn and Early Access Turnstile widgets.</span></div>
+    <div class="shot-box"><b>M8 · Home &amp; Legal Drafts (10 shots)</b><span><code>reports/checkpoints/M8/</code> · Product Home (1440px and 375px), Privacy Draft, Terms Draft, updated Early Access, SignIn footer.</span></div>
+  </div>
+
+  <footer>Generated by AttendClear QA verification on December 12, 2026 from branch <code>production</code> (90 screenshots + 1 verified PDF report + 37/37 passing Vitest tests). All production cutover, live DNS, live WAF, and legal publication GATEs remain strictly held for approval.</footer>
+</main>
+</body>
+</html>

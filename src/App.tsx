@@ -29,6 +29,8 @@ import Settings from './pages/Settings'
 import RosterImport from './pages/RosterImport'
 import PrintSheet from './pages/PrintSheet'
 import ManualAttendance from './pages/ManualAttendance'
+import Home from './pages/Home'
+import { PrivacyPage, TermsPage } from './pages/Legal'
 
 function Layout() {
   const { pathname } = useLocation()
@@ -83,10 +85,12 @@ export default function App() {
     <AppProvider>
       <IconSprite />
       <Routes>
-        <Route path="/" element={IS_DEMO ? <Stage /> : <Navigate to="/today" replace />} />
+        <Route path="/" element={IS_DEMO ? <Stage /> : <Home />} />
         {IS_DEMO && <Route path="/welcome" element={<Welcome />} />}
         {IS_DEMO && <Route path="/signup" element={<Signup />} />}
         <Route path="/early-access" element={<EarlyAccess />} />
+        <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/terms" element={<TermsPage />} />
         {!IS_DEMO && <Route path="/signin" element={<SignIn />} />}
         {!IS_DEMO && <Route path="/auth/verify" element={<AuthVerify />} />}
         {!IS_DEMO && <Route path="/invite" element={<AcceptInvite />} />}

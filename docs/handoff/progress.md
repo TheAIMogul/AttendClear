@@ -255,6 +255,73 @@ Rollback plan:
 Approval needed from Micah:
 Reply with whether to enable Free Managed Ruleset now (option A) or upgrade `attendclear.com` to Pro ($20/mo) and deploy Managed + OWASP PL1 with the `/api/sheets/upload` Skip Exception (option B).
 
+## M8: Home page, legal pages, launch cutover (staged; held at launch GATEs), DONE (staging), 2026-12-12
+Commit: v2.0.0-rc.1 on production (pushed: yes)
+Built:
+- Built public product home page (`src/pages/Home.tsx` on `/` in product mode): calm top nav (`Live demo`, `Early access`, `Sign in` / `Open app`), youth-program hero (`Paper sign-in sheets in. Family calls and funder reports out.`), 3 restrained workflow steps (`Print or snap`, `Catch kids early`, `Prove every number`), built-in `#early-access` waitlist form with honeypot + Cloudflare Turnstile, and Draft legal footer (`hello@attendclear.com`).
+- Built plain-English DRAFT legal pages (`src/pages/Legal.tsx` on `/privacy` and `/terms`, accessible signed-out in product mode) and committed the plain-English Nonprofit Data Processing Agreement (`docs/legal/dpa.md`), all clearly marked **DRAFT FOR LEGAL REVIEW (NOT LEGAL ADVICE)** with temporary name `AttendClear` / `[COMPANY NAME]`, covering COPPA, FERPA school-official terms, Cloudflare Workers AI (zero retention) and OpenAI (`store: false`, no training by default) subprocessors, retention, export, and deletion.
+- Wired early-access owner alert emails in `worker/lib/testers.ts` and `wrangler.jsonc` (`EARLY_ACCESS_ALERT_EMAIL: "micahberkley@gmail.com"`): real (non-honeypot) sign-ups save to D1 and email `micahberkley@gmail.com` with applicant details and waitlist position (wrapped in `try/catch` so email errors never block sign-up).
+- Updated `src/pages/EarlyAccess.tsx` (replaced stale `"Launching November 17"` hackathon copy with `"Pilot program"` copy in product mode), `src/pages/SignIn.tsx` (`Home · Privacy · Terms` footer), `src/App.tsx` (public `/`, `/privacy`, `/terms`), and `src/styles.css`. Kept `IS_DEMO` completely untouched.
+- Assembled `reports/checkpoints/pilot-readiness.html` auditing all 33 Month 1 items from `reports/production-inventory/index.html` with concrete evidence (**27 Done**, **4 Partial / Held at GATEs 1 to 4**, **2 Human Actions**: Twilio A2P 10DLC in `QUESTION 2` and Miami Foundation intros).
+Proof:
+- `npm run lint`: 0 errors.
+- `npm run typecheck` (`tsc -b`) and `npx tsc -p test/tsconfig.json --noEmit`: passed cleanly.
+- `npm test` (`vitest run --maxWorkers=2`): 11 test files passed, **37/37 tests passed** in 20.99s, including new `test/m8-launch-readiness.test.ts` (4 tests: early-access D1 insert + alert email to `micahberkley@gmail.com`, honeypot blocks DB insert and email, email failure resilience still returns `200`, product and demo `/api/health`).
+- E2E + visual QA (`@qa-verifier`): 10 M8 screenshots captured and verified at 1440px and 375px wide under `reports/checkpoints/M8/` (`home-{1440,375}.png`, `privacy-{1440,375}.png`, `terms-{1440,375}.png`, `early-access-{1440,375}.png`, `signin-{1440,375}.png`) — **90 verified checkpoint screenshots across M3 to M8**, zero console/page/HTTP errors, zero horizontal overflow, zero Fraunces/Tidepath/Marisol/November 17/NaN/dash punctuation.
+- Staging deploy: `npm run deploy:staging` deployed `attendclear-staging` Version ID `e80f49c4-1eef-4ecc-b947-c1291c53d79e` (Worker startup time: 7 ms).
+- Live domain checks (all production/demo sites untouched):
+  - `https://staging.attendclear.com` -> `HTTP/2 302` to Cloudflare Access (`theaimogul.cloudflareaccess.com`)
+  - `https://attendclear.com` -> `HTTP 200` untouched
+  - `https://www.attendclear.com` -> `HTTP 200` untouched
+  - `https://check.micahberkley.com` -> `HTTP 200` untouched
+  - `https://chiggitycheck.micahberkley.com` -> `HTTP 200` untouched
+  - `https://demo.attendclear.com` -> `HTTP 200` untouched
+Not done / deferred:
+- Held at GATEs 1, 2, 3, and 4 below awaiting Micah's approval before touching live WAF, publishing the new home page to `attendclear.com`, finalizing legal entity name/counsel review, or provisioning `attendclear-prod` and cutting over `attendclear.com`.
+Risks or surprises:
+- None; all 8 milestones (M0 to M8) built, verified on `attendclear-staging`, and pushed to `origin/production` (`v2.0.0-rc.1`) with zero impact to live domains.
+Next: Await Micah's review of `reports/checkpoints/pilot-readiness.html`, `staging.attendclear.com`, and approvals on GATEs 1 to 4 + QUESTION 2.
+
+## GATE 2: Publish the product home page to attendclear.com, 2026-12-12
+Status: HELD (live `attendclear.com` still serves the untouched demo)
+What is staged for review:
+- Screenshots: `reports/checkpoints/M8/home-1440.png` and `reports/checkpoints/M8/home-375.png` (also live behind Cloudflare Access at `https://staging.attendclear.com/`).
+- What it changes when approved: replaces the demo landing screen on `attendclear.com` with the product home page (plain-English pitch, `Try the live demo` -> `https://demo.attendclear.com`, `Sign in`, built-in Early Access waitlist form with Turnstile + alert email to `micahberkley@gmail.com`, and links to `/privacy` and `/terms`).
+Rollback plan:
+- Re-point `attendclear.com` custom domain back to `attendclear-demo` (takes seconds, zero data loss).
+Approval needed from Micah:
+Review `reports/checkpoints/M8/home-1440.png` and `home-375.png` (or visit `https://staging.attendclear.com/`) and confirm you want this home page published on `attendclear.com` during launch cutover (GATE 4).
+
+## GATE 3: Legal review of Privacy Policy, Terms of Service, and Nonprofit DPA, 2026-12-12
+Status: HELD (clearly marked DRAFT; must be finalized before real family data enters production)
+Files staged for attorney review:
+- Public Privacy Policy draft: `/privacy` (`src/pages/Legal.tsx`, screenshots `reports/checkpoints/M8/privacy-{1440,375}.png`)
+- Public Terms of Service draft: `/terms` (`src/pages/Legal.tsx`, screenshots `reports/checkpoints/M8/terms-{1440,375}.png`)
+- Nonprofit Data Processing Agreement draft: `docs/legal/dpa.md`
+Required before real family data:
+1. Replace temporary entity placeholder `AttendClear` / `[COMPANY NAME]` and `[LEGAL ENTITY ADDRESS]` with your final legal entity details.
+2. Have counsel review the COPPA, FERPA school-official, subprocessor (Cloudflare Workers AI + OpenAI API), and 30-day retention/export/deletion clauses.
+3. Verify OpenAI `Settings -> Organization -> Data controls` has all sharing toggles Disabled and sign OpenAI's self-serve DPA.
+
+## GATE 4: Production launch cutover, 2026-12-12
+Status: HELD (no production D1/R2/Queues provisioned; `attendclear.com` and `check.micahberkley.com` untouched)
+Pilot readiness scorecard:
+- Open `reports/checkpoints/pilot-readiness.html` for the full 33-item Month 1 checklist, screenshot gallery across M3 to M8, and staging test guide.
+Exact cutover plan once Micah approves GATEs 1 to 4:
+1. Provision production Cloudflare resources (`CLOUDFLARE_ACCOUNT_ID=a6a9f59cc2ed7f627d40af5d7eefae0f`):
+   - D1 database `attendclear-prod` (replace placeholder UUID in `wrangler.jsonc` `env.production.d1_databases[0].database_id`).
+   - Private R2 bucket `attendclear-photos`.
+   - Cloudflare Queues `attendclear-outbound-prod` and `attendclear-outbound-prod-dlq`.
+2. Apply all migrations (`0001` through `0009`) to `attendclear-prod` (zero Tidepath seed rows).
+3. Set production Worker secrets on `attendclear`: `OPENAI_API_KEY` and `TURNSTILE_SECRET` (`0x4AAAAAAGsXmcQ0JO_2nPpl` site key already configured for `attendclear.com,www.attendclear.com`).
+4. Deploy `env.production` (`CLOUDFLARE_ENV=production vite build && wrangler deploy`), bind `reply.attendclear.com` catch-all Email Routing rule to `attendclear`, and confirm `GET /api/health` returns `{ ok: true, mode: "product" }`.
+5. Cut over custom domains: attach `attendclear.com` and `www.attendclear.com` to `attendclear` (product), keep `demo.attendclear.com` on `attendclear-demo` (demo), and configure permanent `301` redirects from `check.micahberkley.com` and `chiggitycheck.micahberkley.com` to `https://demo.attendclear.com` (or `https://attendclear.com` per preference).
+Rollback plan:
+- Re-attach `attendclear.com` and `www.attendclear.com` back to `attendclear-demo` and re-bind `reply.attendclear.com` to `attendclear-staging` (zero data loss; takes under 60 seconds).
+Approval needed from Micah:
+Reply with explicit approval to execute GATE 4 (and confirm whether `check.micahberkley.com` / `chiggitycheck.micahberkley.com` should `301` redirect to `https://attendclear.com` or `https://demo.attendclear.com`).
+
+
 
 
 

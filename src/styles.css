@@ -1269,5 +1269,68 @@ h1.ie{display:inline-flex}
 .bub.err{box-shadow:0 0 0 1.5px rgba(229,72,77,.55)}
 .bub .berr{margin-top:8px;padding:6px 10px;border-radius:10px;background:rgba(229,72,77,.18);font-size:13px}
 
+/* ---------- M8: product home page & legal draft pages ---------- */
+.home-page{min-height:100vh;display:flex;flex-direction:column}
+.home-top{display:flex;align-items:center;justify-content:space-between;gap:16px;max-width:1120px;width:100%;margin:0 auto;padding:24px 32px}
+.home-nav{display:flex;align-items:center;gap:24px;font-size:15px;font-weight:500;color:var(--ink-2)}
+.home-nav a:not(.btn):hover{color:var(--ink)}
+.home-wrap{max-width:1120px;width:100%;margin:0 auto;padding:20px 32px 72px;flex:1}
+.home-hero{max-width:760px;padding:44px 0 28px}
+.home-hero h1{font-size:56px;line-height:1.04;letter-spacing:-0.04em;margin-top:18px;color:var(--ink)}
+.home-lede{font-size:20px;line-height:1.5;color:var(--ink-2);margin:20px 0 0;max-width:660px}
+.home-ctas{display:flex;gap:12px;margin-top:28px;flex-wrap:wrap;align-items:center}
+.home-trust{display:flex;gap:22px;flex-wrap:wrap;margin-top:32px;padding-top:20px;border-top:1px solid var(--line);font-size:14px;color:var(--ink-2);font-weight:500}
+.home-trust span{display:inline-flex;align-items:center;gap:7px}
+.home-trust svg{width:15px;height:15px;color:var(--blue);stroke-width:2.4}
+.home-sec{margin-top:44px}
+.home-sec-head h2{font-size:32px;letter-spacing:-0.03em;margin-top:6px}
+.home-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:20px}
+.home-step{padding:28px;border:1px solid var(--line)}
+.home-step-num{font-family:var(--display);font-size:14px;font-weight:700;color:var(--blue);letter-spacing:.04em}
+.home-step h3{font-size:22px;margin-top:12px}
+.home-step p{font-size:15.5px;line-height:1.55;color:var(--ink-2);margin:10px 0 0}
+.home-who{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.75fr);gap:32px;align-items:center;padding:34px;border:1px solid var(--line)}
+.home-who h2{font-size:28px;letter-spacing:-0.03em}
+.home-who-points{border-left:1px solid var(--line);padding-left:28px}
+.home-ea{padding:36px;max-width:780px;border:1px solid var(--line)}
+.home-foot{border-top:1px solid var(--line);padding:26px 32px;background:rgba(255,255,255,.45)}
+.home-foot-inner{max-width:1120px;margin:0 auto;display:flex;gap:22px;flex-wrap:wrap;align-items:center;font-size:14px;color:var(--ink-3)}
+.home-foot-inner a:hover{color:var(--ink)}
+
+/* legal docs */
+.legal-doc{padding:36px 40px;border:1px solid var(--line)}
+.legal-meta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:18px;font-size:14px}
+.legal-meta span{display:block;font-size:12px;color:var(--ink-3);font-weight:500}
+.legal-meta b{display:block;margin-top:2px;font-weight:600;color:var(--ink)}
+.legal-doc h2{font-size:22px;margin:28px 0 10px;letter-spacing:-0.02em}
+.legal-doc h3{font-size:17px;margin:18px 0 8px;letter-spacing:-0.015em}
+.legal-doc p{margin:0 0 12px;line-height:1.62;color:var(--ink-2);font-size:15.5px}
+.legal-doc ul,.legal-doc ol{margin:0 0 14px;padding-left:22px;color:var(--ink-2);line-height:1.6;font-size:15.5px}
+.legal-doc li{margin-bottom:6px}
+.legal-doc code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:13.5px;background:rgba(11,12,16,.05);padding:1px 5px;border-radius:6px}
+.legal-table{font-size:14px}
+.legal-table td{padding:12px 10px 12px 0;line-height:1.5}
+
+@media (max-width:860px){
+  .home-top{padding:16px}
+  .home-nav{gap:14px;font-size:14px}
+  .home-nav a:not(.btn){display:none}
+  .home-wrap{padding:10px 16px 56px}
+  .home-hero{padding:20px 0 16px}
+  .home-hero h1{font-size:36px}
+  .home-lede{font-size:17px}
+  .home-ctas .btn{flex:1;min-width:140px}
+  .home-sec{margin-top:28px}
+  .home-sec-head h2{font-size:26px}
+  .home-steps,.home-who{grid-template-columns:minmax(0,1fr)}
+  .home-who{padding:24px;gap:20px}
+  .home-who-points{border-left:0;border-top:1px solid var(--line);padding-left:0;padding-top:16px}
+  .home-ea{padding:24px}
+  .home-foot{padding:20px 16px}
+  .legal-doc{padding:22px 20px}
+  .legal-meta{grid-template-columns:minmax(0,1fr)}
+}
+
+
 
 

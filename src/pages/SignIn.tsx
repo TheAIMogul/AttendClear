@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Navigate } from 'react-router'
+import { Link, Navigate } from 'react-router'
 import { api, errMsg } from '../api'
 import { useApp } from '../components/AppContext'
 import { Brand } from '../components/Chrome'
@@ -125,6 +125,11 @@ export default function SignIn() {
             </div>
           </section>
         )}
+        <div className="pagefoot" style={{ marginTop: 22 }}>
+          <Link className="link" to="/">Home</Link>
+          <Link className="link" to="/privacy">Privacy</Link>
+          <Link className="link" to="/terms">Terms</Link>
+        </div>
       </div>
     </div>
   )

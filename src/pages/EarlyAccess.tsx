@@ -6,6 +6,7 @@ import Turnstile from '../components/Turnstile'
 import { Icon } from '../components/ui'
 import { markJoined } from '../components/LaunchPopup'
 import { LAUNCH } from '../format'
+import { IS_DEMO } from '../mode'
 
 const EMPTY: TesterForm = { name: '', email: '', organization: '', role: '', org_type: '', people_served: '', phone: '', notes: '', website: '' }
 
@@ -19,7 +20,7 @@ export default function EarlyAccess() {
   const [count, setCount] = useState<number | null>(null)
   const set = <K extends keyof TesterForm>(k: K, v: TesterForm[K]) => setF((p) => ({ ...p, [k]: v }))
 
-  useEffect(() => { document.title = 'Early testers · AttendClear'; api.testerCount().then((r) => setCount(r.count), () => {}) }, [])
+  useEffect(() => { document.title = 'Early access · AttendClear'; api.testerCount().then((r) => setCount(r.count), () => {}) }, [])
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -32,22 +33,40 @@ export default function EarlyAccess() {
 
   return (
     <div>
-      <div className="wtop"><Brand to="/today" /><nav><Link to="/today">See the demo</Link></nav></div>
+      <div className="wtop">
+        <Brand to={IS_DEMO ? '/today' : '/'} />
+        <nav>
+          {IS_DEMO ? <Link to="/today">See the demo</Link> : (
+            <>
+              <Link to="/">Home</Link>
+              <Link to="/signin">Sign in</Link>
+            </>
+          )}
+        </nav>
+      </div>
       <div className="signup ea">
         {done ? (
           <section className="card white" style={{ padding: 32 }}>
             <div className="trace" style={{ marginTop: 0 }}><span className="c"><Icon name="check" style={{ width: 16, height: 16, strokeWidth: 2.6 }} /></span><span><b>{done.returning ? 'Your details are updated.' : 'You\'re on the list.'}</b></span></div>
             <h1 style={{ fontSize: 36, marginTop: 18, lineHeight: 1.1 }}>{done.position ? <>You're early tester #{done.position}.</> : 'Thanks for signing up.'}</h1>
-            <p className="sub" style={{ fontSize: 17, marginTop: 10 }}>AttendClear launches {LAUNCH}. We'll email {f.email} with your invite and set up your first sign-in sheet with you.</p>
+            <p className="sub" style={{ fontSize: 17, marginTop: 10 }}>
+              {IS_DEMO
+                ? `AttendClear launches ${LAUNCH}. We'll email ${f.email} with your invite and set up your first sign-in sheet with you.`
+                : `We will email ${f.email} soon with your invite and set up your first sign-in sheet with you.`}
+            </p>
             <div style={{ display: 'flex', gap: 10, marginTop: 24, flexWrap: 'wrap' }}>
-              <Link className="btn dark" to="/today">Back to the demo</Link>
+              <Link className="btn dark" to={IS_DEMO ? '/today' : '/'}>{IS_DEMO ? 'Back to the demo' : 'Back to home'}</Link>
             </div>
           </section>
         ) : (
           <section className="card white" style={{ padding: 32 }}>
-            <div className="ea-kicker">Launching {LAUNCH}</div>
-            <h1 style={{ fontSize: 36, lineHeight: 1.1, marginTop: 8 }}>Become an early tester</h1>
-            <p className="sub" style={{ fontSize: 17, margin: '10px 0 0' }}>Snap your paper sign-in sheets and know who to call before anyone falls through. Early testers get free access, setup help from our team, and a say in what we build next.</p>
+            <div className="ea-kicker">{IS_DEMO ? `Launching ${LAUNCH}` : 'Pilot program'}</div>
+            <h1 style={{ fontSize: 36, lineHeight: 1.1, marginTop: 8 }}>{IS_DEMO ? 'Become an early tester' : 'Get early access'}</h1>
+            <p className="sub" style={{ fontSize: 17, margin: '10px 0 0' }}>
+              {IS_DEMO
+                ? 'Snap your paper sign-in sheets and know who to call before anyone falls through. Early testers get free access, setup help from our team, and a say in what we build next.'
+                : 'We are onboarding our first youth programs now. Early testers get free access, hands-on setup help, and a direct line to our team.'}
+            </p>
             {!!count && count >= 5 && <p className="sub" style={{ fontSize: 14, marginTop: 10 }}>{count} organizations have already signed up.</p>}
             <form onSubmit={submit} style={{ marginTop: 26 }}>
               <div className="two">
