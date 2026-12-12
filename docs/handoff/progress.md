@@ -210,6 +210,52 @@ Exact details to prepare and submit in Twilio Console -> Trust Hub -> A2P 10DLC:
 Decision needed from Micah:
 Once your business entity and EIN are finalized, submit this Brand + Campaign registration in Twilio Trust Hub and drop the approved Twilio credentials into Cloudflare Worker secrets when ready to enable SMS in post-pilot v2.1.
 
+## M7: Report export and security basics, DONE, 2026-12-12
+Commit: v2.0.0-alpha.7 on production (pushed: yes)
+Built:
+- Implemented real server-side report PDF export (`worker/lib/report-pdf.ts`, `GET /api/report/export.pdf`) using dynamically imported `pdf-lib` (`StandardFonts.Helvetica` / `HelveticaBold`, US Letter, code-split into a separate Worker asset chunk keeping startup at 6 ms). Renders org header, period/date range, all 4 KPIs, Program/Place/Language breakdowns, follow-ups/mentoring summaries, and Data Quality provenance (`Cache-Control: private, no-store`). Wired Blob download + spinner into `src/pages/Report.tsx`.
+- Created managed Cloudflare Turnstile widget (`AttendClear`, site key `0x4AAAAAAGsXmcQ0JO_2nPpl`, `TURNSTILE_SECRET` uploaded directly to `attendclear-staging` Worker secrets), added `TURNSTILE_SITE_KEY` and `TURNSTILE_HOSTNAMES` (`staging.attendclear.com` on staging; `attendclear.com,www.attendclear.com` on production) in `wrangler.jsonc`, exposed public `GET /api/config/public`, implemented fail-closed `worker/lib/turnstile.ts` verifying token + action + hostname on `POST /api/early-testers`, `POST /api/signups`, and `POST /api/auth/request-link`, and built `src/components/Turnstile.tsx` wired into `SignIn`, `EarlyAccess`, and `Signup`.
+- Hardened AI data minimization and verified provider data retention terms (verified 2026-12-12):
+  - **OpenAI API Platform** (`https://developers.openai.com/api/docs/guides/your-data`, `https://openai.com/enterprise-privacy/` [updated Jan 8, 2026], `https://help.openai.com/en/articles/10306912-sharing-feedback-evaluation-and-fine-tuning-data-and-api-inputs-and-outputs-with-openai` [updated Dec 12, 2026]): API inputs/outputs on `/v1/responses` and `/v1/decisions` are not used to train models by default (org owner should verify all sharing toggles are Disabled under OpenAI `Settings -> Organization -> Data controls` and execute OpenAI's self-serve DPA before real family data). Abuse-monitoring retention is up to 30 days by default (Zero Data Retention eligible upon OpenAI approval). Fixed the `/v1/responses` `store` default (`true`) by explicitly setting **`store: false`** on every call in `worker/lib/ai.ts`.
+  - **Cloudflare Workers AI** (`https://developers.cloudflare.com/workers-ai/platform/data-usage/`, updated Oct 16, 2026): zero data retention for standard inference and no model training on Customer Content. Live audit showed AI Gateway `attendclear` has `collect_logs: true`, so product mode now bypasses AI Gateway on Workers AI vision calls in `worker/lib/ai.ts` so sheet photos containing children's names are never logged to AI Gateway.
+  - **Payload trimming** (`worker/lib/sheets.ts`): removed `school` and `grade` from `name_match` candidate JSON and removed child names from `mark_check` rows and prompt instructions.
+- Implemented nightly per-org R2 JSON backups with SHA-256 checksums and FK-safe restore (`worker/lib/backup.ts`): exports all 20 org-scoped tables (excluding ephemeral `sessions_auth`, `login_tokens`, `invites`) to `backups/org/${orgId}/${utcDate}.json`, runs nightly in the `11:00 UTC` cron, exposes owner-only `GET /api/org/backups` and `POST /api/org/backup` (`403` for staff), and renders the owner-only `"Data backups"` card in `src/pages/Settings.tsx`.
+- Bound `reply.attendclear.com` Email Routing catch-all rule (`02dbdfbd6a6e4227a85821745dc6a531`) on `attendclear.com` to Worker `attendclear-staging` (`enabled: true`).
+Proof:
+- `npm run lint`: 0 errors.
+- `npm run typecheck` (`tsc -b`) and `npx tsc -p test/tsconfig.json --noEmit`: passed cleanly.
+- `npm test` (`vitest run --maxWorkers=2`): 10 test files passed, 33/33 tests passed:
+  - `test/security-and-backup.test.ts` (4 tests): valid downloadable PDF parsed back via `PDFDocument.load` across 2 periods + signed-out `401`; fail-closed Turnstile (`403` on missing/wrong-action/wrong-hostname/bot-fail, `200` on valid); intercepted `respond()` fetch confirms `body.store === false`; full R2 backup + staff `403` + tampered checksum rejected + verified FK-safe restore into fresh Org C matching 100% row counts & records.
+  - `test/isolation.test.ts` (4 tests): expanded signed-out `401` checks to cover `/api/report/export.pdf` and `/api/org/backups`.
+  - All 8 prior test files passed.
+- E2E + visual + PDF QA (`@qa-verifier`): 8 screenshots + real 2-page PDF binary verified under `reports/checkpoints/M7/` (`report-screen-{1440,375}.png`, `sample-report.pdf`, `settings-backups-{1440,375}.png`, `signin-turnstile-{1440,375}.png`, `early-access-turnstile-{1440,375}.png`). Verified PDF matches on-screen report 100%, zero console/page errors, zero horizontal overflow, zero Fraunces/Tidepath/Marisol/NaN/dash punctuation.
+- Staging deploy: `npm run deploy:staging` deployed `attendclear-staging` Version ID `4a43a346-852a-49d0-bc87-319128d303c6` (Worker startup time: 6 ms) with Turnstile, PDF export, AI data minimization, and nightly R2 backups.
+- Live checks: `https://staging.attendclear.com` -> `HTTP/2 302` to Cloudflare Access; `https://demo.attendclear.com` -> `200` untouched; `https://attendclear.com` -> `200` untouched.
+Not done / deferred:
+- Enabling Cloudflare WAF Managed Rulesets on `attendclear.com` is held at GATE 1 below for Micah's approval.
+- OpenAI self-serve DPA signature and Zero Data Retention application (optional before pilot) require Micah's OpenAI organization owner login.
+Risks or surprises:
+- Live Cloudflare audit revealed two important operational facts: (1) AI Gateway `attendclear` had `collect_logs: true`, which we mitigated immediately by bypassing AI Gateway in product mode; (2) `attendclear.com` is currently on the Cloudflare Free plan, so OWASP Core Ruleset requires upgrading to Pro ($20/month) before real family data (documented in GATE 1).
+Next: M8 (public product home page on `/`, plain-English DRAFT `/privacy`, `/terms`, `docs/legal/dpa.md`, Early Access confirmation + owner notification emails, 10-minute pilot checklist, `reports/checkpoints/pilot-readiness.html`, and held production launch GATE).
+
+## GATE 1: Enable Cloudflare WAF managed rules on attendclear.com, 2026-12-12
+Status: HELD (waiting for Micah's approval; live WAF rules were NOT modified)
+Current zone state (read-only audit, 2026-12-12):
+- Zone `attendclear.com` is currently on the **Cloudflare Free Website (`free`)** plan.
+What is recommended before real family data:
+1. **Available immediately on Free plan ($0/mo):**
+   - Enable **Cloudflare Free Managed Ruleset** (`...dfb893ba`) on `attendclear.com`.
+   - Add WAF Custom Rate-Limiting rules on `/api/auth/request-link`, `/api/signups`, and `/api/early-testers` (defense-in-depth alongside existing D1 rate limits + Cloudflare Turnstile).
+2. **Recommended upgrade to Cloudflare Pro ($20/mo) before real family data:**
+   - Enable **Cloudflare Managed Ruleset** (`...376e9aee`) for known exploits and zero-days.
+   - Enable **Cloudflare OWASP Core Ruleset** (`...c25d2f1f`) at **Paranoia Level 1 (PL1)**, **Score Threshold: Medium (40)** (start in Log mode for 24 hours, then switch to Managed Challenge / Block).
+   - **Required Skip Exception (MUST be placed before OWASP Core Ruleset):** Skip OWASP body inspection for `POST /api/sheets/upload` on `staging.attendclear.com` and `attendclear.com`, because 12 MB binary multipart attendance-sheet photo uploads trigger OWASP false positives and body-truncation alerts.
+Rollback plan:
+- Disable or switch the ruleset override to `Log` (or delete the WAF ruleset deployment entry in Cloudflare Dashboard -> Security -> WAF -> Managed rules). Takes effect globally within seconds with zero Worker redeploy.
+Approval needed from Micah:
+Reply with whether to enable Free Managed Ruleset now (option A) or upgrade `attendclear.com` to Pro ($20/mo) and deploy Managed + OWASP PL1 with the `/api/sheets/upload` Skip Exception (option B).
+
+
 
 
 

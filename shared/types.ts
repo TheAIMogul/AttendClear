@@ -197,6 +197,7 @@ export interface SignupItem {
 export interface SignupForm {
   guardian_first: string; guardian_last: string; phone: string; email?: string; language: Lang;
   kid_first: string; kid_last: string; grade: string; school: string; program: Program; neighborhood?: string;
+  turnstile_token?: string;
 }
 export interface SignupResult {
   signup_id: number; status: 'linked' | 'new' | 'review'; probability: number | null;
@@ -560,6 +561,22 @@ export interface ManualAttendanceResponse {
     updated: { followup_id: number; kid_name: string; from: Severity; to: Severity }[];
   };
   ms: number;
+}
+
+/* ---------------- M7: Public Config (Turnstile), Report PDF & Nightly Backups ---------------- */
+export interface PublicConfigResponse {
+  turnstile_site_key: string | null;
+}
+export interface OrgBackupItem {
+  key: string;
+  uploaded: string;
+  size: number;
+}
+export interface OrgBackupResponse {
+  key: string;
+  sha256: string;
+  counts: Record<string, number>;
+  exported_at: string;
 }
 
 // PATCH /api/sessions/:id/attendance   body { kid_id: number, mark: Mark }  (add a kid to a session) -> EditResponse

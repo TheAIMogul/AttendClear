@@ -1,6 +1,6 @@
 // Every model call goes through here and is logged to ai_calls with latency and cost in dollars.
 import { z } from 'zod';
-import { type Env, toBase64 } from './util';
+import { type Env, isDemo, toBase64 } from './util';
 
 // Prices in dollars per 1M tokens (OpenAI) / per 1,000 neurons (Workers AI).
 const PRICE = {
@@ -23,9 +23,10 @@ async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise
 }
 
 /* ---------------- Model routing ----------------
- * OpenAI models (Decisions API, gpt-5.5) are called directly with the OpenAI key.
- * Workers AI vision runs through the "attendclear" AI Gateway, which only adds logging (Workers AI bills the same). */
-const gw = (env: Env) => ({ gateway: { id: env.AI_GATEWAY_ID } });
+ * OpenAI models (Decisions API, gpt-5.5) are called directly with store: false.
+ * Workers AI vision runs through AI Gateway in demo mode only; product mode calls Workers AI directly
+ * (zero data retention, zero gateway payload logging for student attendance sheets). */
+const gw = (env: Env) => (isDemo(env) ? { gateway: { id: env.AI_GATEWAY_ID } } : {});
 async function openai<T>(env: Env, path: string, body: unknown, ms: number, label: string): Promise<T> {
   const res = await withTimeout(fetch(`https://api.openai.com/v1/${path}`, {
     method: 'POST', headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -75,6 +76,7 @@ export async function respond(env: Env, orgId: number, kind: string, opts: { ins
   const t0 = Date.now();
   const body: Record<string, unknown> = {
     model: env.DRAFT_MODEL,
+    store: false,
     instructions: opts.instructions,
     input: typeof opts.input === 'string' ? opts.input : [{ role: 'user', content: opts.input }],
     reasoning: { effort: opts.effort ?? 'low' },

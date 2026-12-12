@@ -3,6 +3,7 @@ import { Navigate } from 'react-router'
 import { api, errMsg } from '../api'
 import { useApp } from '../components/AppContext'
 import { Brand } from '../components/Chrome'
+import Turnstile from '../components/Turnstile'
 import { Icon } from '../components/ui'
 
 export default function SignIn() {
@@ -11,6 +12,8 @@ export default function SignIn() {
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
   const [orgName, setOrgName] = useState('')
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
+  const [turnstileReset, setTurnstileReset] = useState(0)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [sent, setSent] = useState<string | null>(null)
@@ -29,12 +32,14 @@ export default function SignIn() {
       const res = await api.requestLink({
         email: email.trim(),
         ...(mode === 'create' ? { org_name: orgName.trim(), name: name.trim() } : {}),
+        ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
       })
       setSent(res.message)
     } catch (x) {
       setErr(errMsg(x))
     } finally {
       setBusy(false)
+      setTurnstileReset((n) => n + 1)
     }
   }
 
@@ -100,6 +105,7 @@ export default function SignIn() {
                   </label>
                 </>
               )}
+              <Turnstile action="signin_link" onToken={setTurnstileToken} resetKey={turnstileReset} />
               {err && <div className="notice bad" role="alert" style={{ margin: '12px 0' }}>{err}</div>}
               <button className="btn dark lg" type="submit" disabled={busy} style={{ width: '100%', justifyContent: 'center', marginTop: 8 }}>
                 {busy ? <><span className="spin" />Sending link…</> : 'Email me a sign-in link'}

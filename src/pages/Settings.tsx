@@ -1,13 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
-import type { OrgSettingsResponse, ProgramItem, SiteItem } from '../../shared/types'
+import type { OrgBackupItem, OrgSettingsResponse, ProgramItem, SiteItem } from '../../shared/types'
 import { api, errMsg } from '../api'
 import { useApp } from '../components/AppContext'
 import { ErrorState, Icon, ShimmerCard } from '../components/ui'
+import { fmtWhen } from '../format'
+import { IS_DEMO } from '../mode'
 import { MONTHS, TIME_ZONES } from './Setup'
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 export default function Settings() {
-  const { refreshAuth, toast } = useApp()
+  const { refreshAuth, toast, today } = useApp()
 
   const [data, setData] = useState<OrgSettingsResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -39,9 +47,24 @@ export default function Settings() {
   const [editSiteShort, setEditSiteShort] = useState('')
   const [siteBusyId, setSiteBusyId] = useState<number | null>(null)
 
+  // Backups (owner-only in product mode)
+  const [backups, setBackups] = useState<OrgBackupItem[] | null>(null)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [backupErr, setBackupErr] = useState<string | null>(null)
+
   useEffect(() => {
     document.title = 'Settings · AttendClear'
   }, [])
+
+  const loadBackups = async () => {
+    if (IS_DEMO) return
+    try {
+      const list = await api.listBackups()
+      setBackups(list)
+    } catch {
+      setBackups([])
+    }
+  }
 
   const load = async () => {
     setLoading(true)
@@ -53,6 +76,9 @@ export default function Settings() {
       setTimeZone(res.org.time_zone || 'America/New_York')
       setFiscalMonth(res.org.fiscal_year_start_month || 7)
       setOfficePhone(res.org.office_phone || '')
+      if (!IS_DEMO && res.role === 'owner') {
+        void loadBackups()
+      }
     } catch (err) {
       setLoadErr(err)
     } finally {
@@ -63,6 +89,20 @@ export default function Settings() {
   useEffect(() => {
     void load()
   }, [])
+
+  const runBackupNow = async () => {
+    setBackupBusy(true)
+    setBackupErr(null)
+    try {
+      await api.runBackup()
+      await loadBackups()
+      toast('Backup saved.')
+    } catch (err) {
+      setBackupErr(errMsg(err))
+    } finally {
+      setBackupBusy(false)
+    }
+  }
 
   if (loadErr) return <ErrorState error={loadErr} onRetry={() => void load()} />
   if (loading || !data) {
@@ -501,6 +541,52 @@ export default function Settings() {
             </>
           )}
         </section>
+
+        {!IS_DEMO && isOwner && (
+          <section className="card white s12">
+            <div className="head">
+              <div>
+                <div className="title" style={{ fontSize: 20 }}>Data backups</div>
+                <div className="sub" style={{ marginTop: 2 }}>
+                  AttendClear exports a full copy of your organization's data every night.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn dark sm"
+                disabled={backupBusy}
+                onClick={() => void runBackupNow()}
+              >
+                {backupBusy ? <><span className="spin" />Backing up…</> : 'Back up now'}
+              </button>
+            </div>
+
+            {backupErr && <div className="notice bad" role="alert" style={{ marginTop: 14, marginBottom: 0 }}>{backupErr}</div>}
+
+            <div style={{ marginTop: 14 }}>
+              {backups === null ? (
+                <div className="sub" style={{ padding: '10px 0' }}>Loading recent backups…</div>
+              ) : backups.length === 0 ? (
+                <div className="sub" style={{ padding: '10px 0' }}>
+                  No backups saved yet. Click Back up now to export your first copy.
+                </div>
+              ) : (
+                backups.slice(0, 10).map((b) => {
+                  const fileName = b.key.split('/').pop() || b.key
+                  return (
+                    <div key={b.key} className="setting-row">
+                      <div>
+                        <b>{fileName}</b>
+                        <div className="sub" style={{ fontSize: 13 }}>{fmtWhen(b.uploaded, today)}</div>
+                      </div>
+                      <span className="pill ghost num">{formatBytes(b.size)}</span>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </section>
+        )}
 
         <section className="card s12">
           <div className="head">

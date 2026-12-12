@@ -5,6 +5,7 @@ import type {
 } from '../shared/types';
 import { SEED_STATEMENTS } from './seed/seed-sql';
 import * as auth from './lib/auth';
+import * as backup from './lib/backup';
 import { refreshFollowups, draftMessage, featuresFor } from './lib/followups';
 import * as edits from './lib/edits';
 import * as emailMsg from './lib/email-messaging';
@@ -14,11 +15,13 @@ import * as messaging from './lib/messaging';
 import * as orgLib from './lib/org';
 import * as printable from './lib/printable';
 import { DEMO_RESET, EARLY_TESTER_IP, SCENARIO_GLOBAL, SCENARIO_IP, SIGNUP_IP, ipKey, pruneRateLimits, takeSlot } from './lib/ratelimit';
+import { renderReportPdf } from './lib/report-pdf';
 import * as roster from './lib/roster';
 import { buildScenario, listScenarios, sheetSvg } from './lib/scenario';
 import * as sheets from './lib/sheets';
 import * as signups from './lib/signups';
 import * as testers from './lib/testers';
+import { verifyTurnstile } from './lib/turnstile';
 import { type AppMode, type Env, HttpError, RateLimitError, isDemo, localHour, nowISO, todayISO } from './lib/util';
 import * as views from './lib/views';
 
@@ -59,6 +62,7 @@ const fu = async (env: Env, orgId: number, id: number): Promise<FollowupItem> =>
 const isPublicProductRoute = (method: string, path: string): boolean => {
   if (method === 'GET' && (
     path === '/api/health'
+    || path === '/api/config/public'
     || path === '/api/early-testers/count'
     || path === '/api/auth/me'
     || path === '/api/invites/preview'
@@ -107,6 +111,9 @@ export function createApp(mode: AppMode) {
     });
   }
 
+  /* ---------- Public config (Turnstile site key) ---------- */
+  app.get('/api/config/public', (c) => c.json({ turnstile_site_key: c.env.TURNSTILE_SITE_KEY || null }));
+
   /* ---------- Auth & team ---------- */
   app.get('/api/auth/me', async (c) => {
     if (mode === 'demo') {
@@ -132,7 +139,8 @@ export function createApp(mode: AppMode) {
 
   if (mode === 'product') {
     app.post('/api/auth/request-link', async (c) => {
-      const body = await c.req.json<{ email?: string; org_name?: string; name?: string }>().catch(() => ({}));
+      const body = await c.req.json<{ email?: string; org_name?: string; name?: string; turnstile_token?: string }>().catch(() => ({} as { email?: string; org_name?: string; name?: string; turnstile_token?: string }));
+      await verifyTurnstile(c.env, c.req.raw, body.turnstile_token, 'signin_link');
       return c.json(await auth.requestSignInLink(c.env, c.req.raw, body));
     });
     app.post('/api/auth/verify', async (c) => {
@@ -166,6 +174,16 @@ export function createApp(mode: AppMode) {
     app.patch('/api/org/programs/:id', async (c) => c.json(await orgLib.updateProgram(c.env, c.get('auth')!, Number(c.req.param('id')), await c.req.json())));
     app.post('/api/org/sites', async (c) => c.json(await orgLib.createSite(c.env, c.get('auth')!, await c.req.json()), 201));
     app.patch('/api/org/sites/:id', async (c) => c.json(await orgLib.updateSite(c.env, c.get('auth')!, Number(c.req.param('id')), await c.req.json())));
+
+    // M7: Owner-only R2 backups
+    app.get('/api/org/backups', async (c) => {
+      if (c.get('auth')?.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only organization owners can view backups.');
+      return c.json(await backup.listOrgBackups(c.env, c.get('orgId')));
+    });
+    app.post('/api/org/backup', async (c) => {
+      if (c.get('auth')?.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only organization owners can run backups.');
+      return c.json(await backup.exportOrgBackup(c.env, c.get('orgId')), 201);
+    });
   }
 
   app.get('/api/org/settings', async (c) => c.json(await orgLib.getOrgSettingsResponse(c.env, c.get('orgId'), c.get('auth')?.role ?? 'owner')));
@@ -331,12 +349,16 @@ export function createApp(mode: AppMode) {
   app.post('/api/signups', async (c) => {
     const rl = await takeSlot(c.env.DB, 'signups:ip', await ipKey(c.req.raw), SIGNUP_IP.limit, SIGNUP_IP.windowSec);
     if (!rl.allowed) return rateLimited(c, rl.retryAfter, 'Too many submissions right now. Please try again later.');
-    return c.json(await signups.submit(c.env, c.get('orgId'), await c.req.json()));
+    const body = await c.req.json();
+    await verifyTurnstile(c.env, c.req.raw, body?.turnstile_token, 'family_signup');
+    return c.json(await signups.submit(c.env, c.get('orgId'), body));
   });
   app.post('/api/early-testers', async (c) => {
     const rl = await takeSlot(c.env.DB, 'early_testers:ip', await ipKey(c.req.raw), EARLY_TESTER_IP.limit, EARLY_TESTER_IP.windowSec);
     if (!rl.allowed) return rateLimited(c, rl.retryAfter, 'Too many submissions right now. Please try again later.');
-    return c.json(await testers.join(c.env, await c.req.json()));
+    const body = await c.req.json();
+    await verifyTurnstile(c.env, c.req.raw, body?.turnstile_token, 'early_access');
+    return c.json(await testers.join(c.env, body));
   });
   app.get('/api/early-testers/count', async (c) => c.json(await testers.count(c.env)));
   app.post('/api/import', async (c) => {
@@ -379,6 +401,21 @@ export function createApp(mode: AppMode) {
     end: c.req.query('end'),
   });
   app.get('/api/report', async (c) => c.json(await views.report(c.env, c.get('orgId'), periodQuery(c))));
+  app.get('/api/report/export.pdf', async (c) => {
+    const orgId = c.get('orgId');
+    const org = await orgLib.getOrg(c.env, orgId);
+    const rep = await views.report(c.env, orgId, periodQuery(c));
+    const bytes = await renderReportPdf(rep);
+    const filename = `${org.slug}-report-${rep.quarter}.pdf`;
+    return new Response(bytes as unknown as BodyInit, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Cache-Control': 'private, no-store',
+      },
+    });
+  });
   app.get('/api/report/evidence/:ref', async (c) => {
     const orgId = c.get('orgId');
     const ref = decodeURIComponent(c.req.param('ref'));
@@ -521,6 +558,7 @@ export default {
       if (now.getUTCHours() === 11) {
         await pruneRateLimits(env.DB);
         await auth.pruneAuth(env.DB);
+        await backup.runNightlyBackups(env);
       }
       const orgs = (await env.DB.prepare(`SELECT id, time_zone FROM organizations`).all()).results as { id: number; time_zone: string | null }[];
       for (const org of orgs) {

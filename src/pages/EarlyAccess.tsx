@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { api, errMsg, type TesterForm } from '../api'
 import { Brand } from '../components/Chrome'
+import Turnstile from '../components/Turnstile'
 import { Icon } from '../components/ui'
 import { markJoined } from '../components/LaunchPopup'
 import { LAUNCH } from '../format'
@@ -10,6 +11,8 @@ const EMPTY: TesterForm = { name: '', email: '', organization: '', role: '', org
 
 export default function EarlyAccess() {
   const [f, setF] = useState<TesterForm>(EMPTY)
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
+  const [turnstileReset, setTurnstileReset] = useState(0)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [done, setDone] = useState<{ position: number; returning: boolean } | null>(null)
@@ -22,9 +25,9 @@ export default function EarlyAccess() {
     e.preventDefault()
     setBusy(true); setErr(null)
     try {
-      const r = await api.joinTesters(f)
+      const r = await api.joinTesters({ ...f, ...(turnstileToken ? { turnstile_token: turnstileToken } : {}) })
       setDone(r); markJoined(); window.scrollTo({ top: 0, behavior: 'smooth' })
-    } catch (x) { setErr(errMsg(x)) } finally { setBusy(false) }
+    } catch (x) { setErr(errMsg(x)) } finally { setBusy(false); setTurnstileReset((n) => n + 1) }
   }
 
   return (
@@ -80,6 +83,7 @@ export default function EarlyAccess() {
               <label className="field">Phone (optional)<input type="tel" inputMode="tel" autoComplete="tel" value={f.phone} onChange={(e) => set('phone', e.target.value)} /></label>
               <label className="field">How do you track attendance today? (optional)<textarea rows={3} value={f.notes} onChange={(e) => set('notes', e.target.value)} placeholder="Paper sheets, a spreadsheet, a database…" /></label>
               <input className="hp" tabIndex={-1} autoComplete="off" aria-hidden="true" value={f.website} onChange={(e) => set('website', e.target.value)} name="website" />
+              <Turnstile action="early_access" onToken={setTurnstileToken} resetKey={turnstileReset} />
               {err && <div className="notice bad" role="alert" style={{ margin: 0 }}>{err}</div>}
               <button className="btn dark lg" type="submit" disabled={busy} style={{ marginTop: 6 }}>{busy ? <><span className="spin" />Saving…</> : 'Join the early testers'}</button>
               <div className="sub" style={{ fontSize: 13 }}>We'll only use this to contact you about AttendClear. No spam.</div>

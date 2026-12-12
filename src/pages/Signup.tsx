@@ -3,6 +3,7 @@ import type { Lang, Program, SignupForm, SignupResult } from '../../shared/types
 import { api, errMsg } from '../api'
 import { useApp } from '../components/AppContext'
 import { Brand } from '../components/Chrome'
+import Turnstile from '../components/Turnstile'
 import { Icon } from '../components/ui'
 import { prob, secs } from '../format'
 import { IS_DEMO } from '../mode'
@@ -33,6 +34,8 @@ const makeCopy = (org: string): Record<Lang, Record<string, string>> => ({
 export default function Signup() {
   const { auth } = useApp()
   const [f, setF] = useState<SignupForm>(EMPTY)
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
+  const [turnstileReset, setTurnstileReset] = useState(0)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [res, setRes] = useState<SignupResult | null>(null)
@@ -43,8 +46,15 @@ export default function Signup() {
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     setBusy(true); setErr(null)
-    const body: SignupForm = { ...f, email: f.email?.trim() || undefined, neighborhood: f.neighborhood?.trim() || undefined }
-    try { setRes(await api.signup(body)); window.scrollTo({ top: 0, behavior: 'smooth' }) } catch (x) { setErr(errMsg(x)) } finally { setBusy(false) }
+    const body: SignupForm = {
+      ...f,
+      email: f.email?.trim() || undefined,
+      neighborhood: f.neighborhood?.trim() || undefined,
+      ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
+    }
+    try { setRes(await api.signup(body)); window.scrollTo({ top: 0, behavior: 'smooth' }) }
+    catch (x) { setErr(errMsg(x)) }
+    finally { setBusy(false); setTurnstileReset((n) => n + 1) }
   }
 
   const famName = res ? (/family$/i.test(res.family.name) ? res.family.name : `${res.family.name} family`) : ''
@@ -101,7 +111,7 @@ export default function Signup() {
               <div className="two">
                 <label className="field">{t.grade}
                   <select required value={f.grade} onChange={(e) => set('grade', e.target.value)}>
-                    <option value="" disabled>—</option>
+                    <option value="" disabled>Choose</option>
                     {['4', '5', '6', '7', '8', '9'].map((g) => <option key={g} value={g}>{g}</option>)}
                   </select>
                 </label>
@@ -117,6 +127,7 @@ export default function Signup() {
                 </label>
                 <label className="field">{t.hood}<input value={f.neighborhood} onChange={(e) => set('neighborhood', e.target.value)} placeholder="Little Havana" /></label>
               </div>
+              <Turnstile action="family_signup" onToken={setTurnstileToken} resetKey={turnstileReset} />
               {err && <div className="notice bad" role="alert" style={{ margin: 0 }}>{err}</div>}
               <button className="btn dark lg" type="submit" disabled={busy} style={{ marginTop: 6 }}>{busy ? <><span className="spin" />Checking our records…</> : t.send}</button>
               <div className="sub" style={{ fontSize: 13 }}>Demo form for a fictional nonprofit. Please don't enter real family details.</div>

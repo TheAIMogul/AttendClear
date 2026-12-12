@@ -237,11 +237,11 @@ export async function visionReadStep(env: Env, orgId: number, origin: string, se
         env,
         orgId,
         'mark_check',
-        { sheet: 'Attendance sheet with numbered rows and a HERE ✓ column on the right.', rows: doubtful.map((r) => ({ row: r.row_index, name: r.name_as_written })) },
+        { sheet: 'Attendance sheet with numbered rows and a HERE ✓ column on the right.', rows: doubtful.map((r) => ({ row: r.row_index })) },
         doubtful.map((r) => ({
           type: 'choice' as const,
           name: `m${r.row_index}`,
-          instructions: `Look closely at numbered row ${r.row_index} ("${r.name_as_written}") on the photo. What is in its HERE ✓ box at the right edge?`,
+          instructions: `Look closely at numbered row ${r.row_index} on the photo. What is in its HERE ✓ box at the right edge?`,
           choices: [
             { value: 'present', description: 'A complete check mark' },
             { value: 'unclear', description: 'A partial, short, faint or half-finished mark' },
@@ -375,8 +375,6 @@ export async function matchRosterStep(env: Env, orgId: number, sessionId: number
         id: `K${k.id}`,
         name: `${k.first_name} ${k.last_name}`,
         nickname: k.preferred_name,
-        school: k.school,
-        grade: k.grade,
         program: k.program,
         site: k.site,
         also_written_as: (blocks.flatMap((b) => b.cands).find((c) => c.k.id === k.id)?.aliases || []).slice(0, 6),

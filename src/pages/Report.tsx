@@ -102,6 +102,7 @@ export default function Report() {
   const r = useApi(() => api.report(isCustom ? { start, end } : { quarter }), [quarter, start, end])
   const [by, setBy] = useState<'program' | 'site' | 'language'>('program')
   const [snapBusy, setSnapBusy] = useState(false)
+  const [pdfBusy, setPdfBusy] = useState(false)
   const [showCustom, setShowCustom] = useState(isCustom)
   const [draftStart, setDraftStart] = useState(start || '')
   const [draftEnd, setDraftEnd] = useState(end || '')
@@ -160,6 +161,38 @@ export default function Report() {
       toast('Snapshot saved')
     } catch (e) { toast(errMsg(e)) } finally { setSnapBusy(false) }
   }
+  const downloadPdf = async () => {
+    setPdfBusy(true)
+    try {
+      const url = api.reportPdfUrl(isCustom ? { start, end } : { quarter })
+      const res = await fetch(url, { credentials: 'same-origin' })
+      if (!res.ok) {
+        let msg = `Could not download PDF (${res.status}).`
+        try {
+          const data = await res.json() as { error?: { message?: string } }
+          if (data?.error?.message) msg = data.error.message
+        } catch { /* non-json error */ }
+        throw new Error(msg)
+      }
+      const blob = await res.blob()
+      const cd = res.headers.get('content-disposition') || ''
+      const match = /filename="([^"]+)"/.exec(cd)
+      const filename = match?.[1] || `attendclear-report-${r.data?.quarter ?? 'export'}.pdf`
+      const blobUrl = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = blobUrl
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2000)
+      toast('PDF downloaded.')
+    } catch (e) {
+      toast(errMsg(e))
+    } finally {
+      setPdfBusy(false)
+    }
+  }
 
   const quarterOpts = [
     ...(r.data?.available_quarters?.map((q) => ({ value: q.key, label: q.label.replace(' FY20', ' FY') })) ?? []),
@@ -183,7 +216,9 @@ export default function Report() {
         <div className="noprint" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', maxWidth: '100%', minWidth: 0 }}>
           {quarterOpts.length > 1 && <Seg label="Report period" value={activeSeg} onChange={selectQuarter} options={quarterOpts} />}
           <button className="btn ghost" onClick={share}><Icon name="share" />Share link</button>
-          <button className="btn dark" onClick={() => window.print()}>Download PDF</button>
+          <button className="btn dark" disabled={pdfBusy || !rep} onClick={() => void downloadPdf()}>
+            {pdfBusy ? <><span className="spin" />Building PDF…</> : 'Download PDF'}
+          </button>
         </div>
       </div>
       {showCustom && (

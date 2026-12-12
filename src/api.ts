@@ -10,6 +10,7 @@ import type {
   CreateKidRequest, CreateKidResponse, ExitKidRequest,
   PrintableSheet, CreatePrintableSheetRequest, WorkflowReadStartResponse, SheetStatusResponse,
   RosterKidItem, ManualAttendanceRequest, ManualAttendanceResponse,
+  PublicConfigResponse, OrgBackupItem, OrgBackupResponse,
 } from '../shared/types'
 
 export class ApiError extends Error {
@@ -61,6 +62,7 @@ const qs = (o: Record<string, string | undefined | null>) => {
 export type TesterForm = {
   name: string; email: string; organization: string; role?: string; org_type?: string
   people_served?: string; phone?: string; notes?: string; website?: string
+  turnstile_token?: string
 }
 
 export const api = {
@@ -126,7 +128,7 @@ export const api = {
 
   // auth & team
   authMe: () => get<AuthMeResponse>('/api/auth/me'),
-  requestLink: (body: { email: string; org_name?: string; name?: string }) => post<{ ok: true; message: string }>('/api/auth/request-link', body),
+  requestLink: (body: { email: string; org_name?: string; name?: string; turnstile_token?: string }) => post<{ ok: true; message: string }>('/api/auth/request-link', body),
   verifyLink: (token: string) => post<AuthSessionResponse>('/api/auth/verify', { token }),
   logout: () => post<{ ok: true }>('/api/auth/logout'),
   team: () => get<TeamResponse>('/api/org/team'),
@@ -162,6 +164,13 @@ export const api = {
   sessionRoster: (p: { program_id?: number; site_id?: number } = {}) =>
     get<RosterKidItem[]>(`/api/sessions/roster${qs({ program_id: p.program_id ? String(p.program_id) : undefined, site_id: p.site_id ? String(p.site_id) : undefined })}`),
   createManualSession: (body: ManualAttendanceRequest) => post<ManualAttendanceResponse>('/api/sessions/manual', body),
+
+  // M7: Turnstile public config, report PDF export & nightly backups
+  publicConfig: () => get<PublicConfigResponse>('/api/config/public'),
+  reportPdfUrl: (p: { quarter?: string | null; start?: string | null; end?: string | null } = {}) =>
+    `/api/report/export.pdf${qs({ quarter: p.quarter ?? undefined, start: p.start ?? undefined, end: p.end ?? undefined })}`,
+  listBackups: () => get<OrgBackupItem[]>('/api/org/backups'),
+  runBackup: () => post<OrgBackupResponse>('/api/org/backup'),
 }
 
 export function errMsg(e: unknown): string {
