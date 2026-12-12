@@ -258,6 +258,64 @@ export interface EditResponse { ok: true; changes: Ripple[]; ms: number }
 // PATCH /api/attendance/:id            body { mark: Mark }                                   -> EditResponse
 // PATCH /api/kids/:id                  body { first_name?, last_name?, preferred_name?, grade?, school?, program?, site?, status? } -> EditResponse
 // PATCH /api/families/:id              body { primary_contact_name?, relationship?, phone?, language?, neighborhood? }            -> EditResponse
+
+/* ---------------- Auth, Organizations & Team ---------------- */
+export type Role = 'owner' | 'staff' | 'mentor';
+export type InviteRole = 'owner' | 'staff';
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  name: string;
+}
+export interface AuthOrg {
+  id: number;
+  name: string;
+  slug?: string;
+  time_zone?: string;
+  fiscal_year_start_month?: number;
+  office_phone?: string | null;
+}
+export interface AuthMeResponse {
+  authenticated: boolean;
+  mode: 'demo' | 'product';
+  user: AuthUser | null;
+  org: AuthOrg | null;
+  role: Role | null;
+}
+export interface AuthSessionResponse {
+  ok: true;
+  user: AuthUser;
+  org: AuthOrg;
+  role: Role;
+}
+export interface TeamMember {
+  id: number;
+  email: string;
+  name: string;
+  role: Role;
+  created_at: string;
+}
+export interface TeamInvite {
+  id: number;
+  email: string;
+  role: InviteRole;
+  expires_at: number;
+  created_at: number;
+}
+export interface TeamResponse {
+  org: AuthOrg;
+  role: Role;
+  members: TeamMember[];
+  invites: TeamInvite[];
+}
+export interface InvitePreviewResponse {
+  valid: boolean;
+  org_name?: string;
+  email?: string;
+  role?: InviteRole;
+}
+
 // PATCH /api/sessions/:id/attendance   body { kid_id: number, mark: Mark }  (add a kid to a session) -> EditResponse
 // GET   /api/live                      -> LiveSummary (for nav badges / pulses)
 export interface LiveSummary { calls_open: number; urgent: number; watch: number; attendance_rate: number; kids_served: number; hours: number; sheets: number; aliases: number; signups: number; last_signup: { id: number; kid: string; guardian: string; status: 'linked' | 'new' | 'review'; matched_to: string | null; family_id: number | null; kid_id: number | null; at: string } | null; updated_at: string }

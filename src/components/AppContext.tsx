@@ -1,10 +1,18 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import type { LiveSummary, Ripple } from '../../shared/types'
+import type { AuthOrg, AuthUser, LiveSummary, Ripple, Role } from '../../shared/types'
 import { api } from '../api'
+import { IS_DEMO } from '../mode'
 import { RippleProvider } from './Ripple'
 
 export const DEMO_TODAY_FALLBACK = '2026-09-23'
+
+export interface AuthState {
+  status: 'loading' | 'signed_out' | 'signed_in'
+  user: AuthUser | null
+  org: AuthOrg | null
+  role: Role | null
+}
 
 interface Ctx {
   openCount: number | null
@@ -16,14 +24,40 @@ interface Ctx {
   refreshCounts: () => void
   today: string
   toast: (msg: string) => void
+  auth: AuthState
+  refreshAuth: () => Promise<void>
+  logout: () => Promise<void>
 }
 
-const AppCtx = createContext<Ctx>({ openCount: null, live: null, liveTick: 0, pulse: { calls: 0, report: 0 }, refreshCounts: () => {}, today: DEMO_TODAY_FALLBACK, toast: () => {} })
+const DEMO_AUTH: AuthState = {
+  status: 'signed_in',
+  user: { id: 0, email: 'demo@attendclear.com', name: 'Marisol' },
+  org: { id: 1, name: 'Tidepath Family Alliance' },
+  role: 'owner',
+}
+
+const INITIAL_AUTH: AuthState = IS_DEMO
+  ? DEMO_AUTH
+  : { status: 'loading', user: null, org: null, role: null }
+
+const AppCtx = createContext<Ctx>({
+  openCount: null,
+  live: null,
+  liveTick: 0,
+  pulse: { calls: 0, report: 0 },
+  refreshCounts: () => {},
+  today: DEMO_TODAY_FALLBACK,
+  toast: () => {},
+  auth: INITIAL_AUTH,
+  refreshAuth: async () => {},
+  logout: async () => {},
+})
 
 const liveKey = (l: LiveSummary) => [l.calls_open, l.urgent, l.watch, l.attendance_rate, l.kids_served, l.hours, l.sheets, l.aliases, l.signups, l.last_signup?.id].join('|')
 type SignupNote = NonNullable<LiveSummary['last_signup']>
 
 export function AppProvider({ children }: { children: ReactNode }) {
+  const [auth, setAuth] = useState<AuthState>(INITIAL_AUTH)
   const [live, setLive] = useState<LiveSummary | null>(null)
   const [liveTick, setLiveTick] = useState(0)
   const [pulse, setPulse] = useState({ calls: 0, report: 0 })
@@ -34,7 +68,55 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const prev = useRef<LiveSummary | null>(null)
 
+  const refreshAuth = useCallback(async () => {
+    if (IS_DEMO) return
+    try {
+      const me = await api.authMe()
+      if (me.authenticated && me.user && me.org && me.role) {
+        setAuth({ status: 'signed_in', user: me.user, org: me.org, role: me.role })
+      } else {
+        setAuth({ status: 'signed_out', user: null, org: null, role: null })
+        setLive(null)
+        prev.current = null
+      }
+    } catch {
+      setAuth({ status: 'signed_out', user: null, org: null, role: null })
+    }
+  }, [])
+
+  const logout = useCallback(async () => {
+    if (IS_DEMO) return
+    try { await api.logout() } catch { /* clear local state even if network fails */ }
+    setAuth({ status: 'signed_out', user: null, org: null, role: null })
+    setLive(null)
+    prev.current = null
+  }, [])
+
+  useEffect(() => {
+    if (!IS_DEMO) {
+      let alive = true
+      api.authMe().then(
+        (me) => {
+          if (!alive) return
+          if (me.authenticated && me.user && me.org && me.role) {
+            setAuth({ status: 'signed_in', user: me.user, org: me.org, role: me.role })
+          } else {
+            setAuth({ status: 'signed_out', user: null, org: null, role: null })
+          }
+        },
+        () => {
+          if (alive) setAuth({ status: 'signed_out', user: null, org: null, role: null })
+        },
+      )
+      return () => { alive = false }
+    }
+    return undefined
+  }, [])
+
+  const signedIn = auth.status === 'signed_in'
+
   const refreshCounts = useCallback(() => {
+    if (!signedIn) return
     api.live().then((l) => {
       const was = prev.current
       prev.current = l
@@ -49,14 +131,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
     }, () => {})
-  }, [])
+  }, [signedIn])
+
   useEffect(() => {
+    if (!signedIn) return
     refreshCounts()
     api.about().then((a) => a.today && setToday(a.today.slice(0, 10)), () => {})
     // keep every screen live: new sign-ups, replies and edits from other devices show up within seconds
     const iv = setInterval(() => { if (document.visibilityState === 'visible') refreshCounts() }, 5000)
     return () => clearInterval(iv)
-  }, [refreshCounts])
+  }, [signedIn, refreshCounts])
 
   const toast = useCallback((m: string) => {
     setMsg(m)
@@ -72,7 +156,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     refreshCounts()
   }, [refreshCounts])
 
-  const value = useMemo<Ctx>(() => ({ openCount: live ? live.calls_open : null, live, liveTick, pulse, refreshCounts, today, toast }), [live, liveTick, pulse, refreshCounts, today, toast])
+  const value = useMemo<Ctx>(() => ({
+    openCount: live ? live.calls_open : null,
+    live,
+    liveTick,
+    pulse,
+    refreshCounts,
+    today,
+    toast,
+    auth,
+    refreshAuth,
+    logout,
+  }), [live, liveTick, pulse, refreshCounts, today, toast, auth, refreshAuth, logout])
 
   return (
     <AppCtx.Provider value={value}>

@@ -7,10 +7,10 @@ import { type Env, HttpError, nameScore, normalize, nowISO } from './util';
 type Row = Record<string, any>;
 const digits = (s: string | null | undefined) => String(s || '').replace(/\D/g, '').slice(-10);
 
-async function resolveMany(env: Env, forms: SignupForm[]) {
-  const fams = (await env.DB.prepare(`SELECT f.id, f.household_name, f.primary_contact_name, f.phone, f.language, f.neighborhood FROM families f`).all()).results as Row[];
-  const kids = (await env.DB.prepare(`SELECT id, family_id, first_name, last_name, preferred_name, grade, school FROM kids WHERE program!='counseling'`).all()).results as Row[];
-  const famAliases = (await env.DB.prepare(`SELECT entity_id, raw_text FROM aliases WHERE entity='family'`).all()).results as Row[];
+async function resolveMany(env: Env, orgId: number, forms: SignupForm[]) {
+  const fams = (await env.DB.prepare(`SELECT f.id, f.household_name, f.primary_contact_name, f.phone, f.language, f.neighborhood FROM families f WHERE f.org_id=?`).bind(orgId).all()).results as Row[];
+  const kids = (await env.DB.prepare(`SELECT id, family_id, first_name, last_name, preferred_name, grade, school FROM kids WHERE org_id=? AND program!='counseling'`).bind(orgId).all()).results as Row[];
+  const famAliases = (await env.DB.prepare(`SELECT entity_id, raw_text FROM aliases WHERE org_id=? AND entity='family'`).bind(orgId).all()).results as Row[];
   const blocks = forms.map((f, i) => {
     const g = `${f.guardian_first} ${f.guardian_last}`.trim();
     const fc = fams.map((x) => {
@@ -34,7 +34,7 @@ async function resolveMany(env: Env, forms: SignupForm[]) {
   };
   let probs = new Map<string, number>();
   try {
-    const ans = await decide(env, 'signup_match', data, questions, 'A youth program receives sign-ups from a web form. Decide which ones are families and kids it already serves.');
+    const ans = await decide(env, orgId, 'signup_match', data, questions, 'A youth program receives sign-ups from a web form. Decide which ones are families and kids it already serves.');
     for (const [k, v] of ans) if (v.type === 'predicate') probs.set(k, v.probability);
   } catch (e) {
     console.error('decisions failed for signups, using similarity', e);
@@ -47,7 +47,7 @@ async function resolveMany(env: Env, forms: SignupForm[]) {
   });
 }
 
-async function save(env: Env, source: string, res: Awaited<ReturnType<typeof resolveMany>>[number]): Promise<SignupResult> {
+async function save(env: Env, orgId: number, source: string, res: Awaited<ReturnType<typeof resolveMany>>[number]): Promise<SignupResult> {
   const t0 = Date.now();
   const { b, fam, kid } = res;
   const f = b.f;
@@ -56,32 +56,32 @@ async function save(env: Env, source: string, res: Awaited<ReturnType<typeof res
   const famP = fam?.p ?? 0;
   if (fam && famP >= 0.85) {
     familyId = fam.c.x.id; familyName = fam.c.x.household_name; existingFam = true;
-    await env.DB.prepare(`INSERT OR IGNORE INTO aliases (entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES ('family',?,?,?,'form',?,?)`).bind(familyId, b.g, normalize(b.g), famP, now).run();
+    await env.DB.prepare(`INSERT OR IGNORE INTO aliases (org_id, entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES (?, 'family',?,?,?,'form',?,?)`).bind(orgId, familyId, b.g, normalize(b.g), famP, now).run();
   } else {
-    const r = await env.DB.prepare(`INSERT INTO families (household_name, primary_contact_name, relationship, phone, email, language, neighborhood, created_from, created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
-      .bind(f.kid_last || f.guardian_last, b.g, 'Parent', f.phone, f.email ?? null, f.language, f.neighborhood ?? null, source, now).run();
+    const r = await env.DB.prepare(`INSERT INTO families (org_id, household_name, primary_contact_name, relationship, phone, email, language, neighborhood, created_from, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      .bind(orgId, f.kid_last || f.guardian_last, b.g, 'Parent', f.phone, f.email ?? null, f.language, f.neighborhood ?? null, source, now).run();
     familyId = Number(r.meta.last_row_id); familyName = f.kid_last || f.guardian_last;
-    await env.DB.prepare(`INSERT OR IGNORE INTO aliases (entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES ('family',?,?,?,'form',1,?)`).bind(familyId, b.g, normalize(b.g), now).run();
+    await env.DB.prepare(`INSERT OR IGNORE INTO aliases (org_id, entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES (?, 'family',?,?,?,'form',1,?)`).bind(orgId, familyId, b.g, normalize(b.g), now).run();
   }
   const kidP = kid?.p ?? 0;
   if (kid && kidP >= 0.85 && (!existingFam || kid.c.k.family_id === familyId)) {
     kidId = kid.c.k.id; kidName = `${kid.c.k.first_name} ${kid.c.k.last_name}`; existingKid = true;
   } else {
-    const r = await env.DB.prepare(`INSERT INTO kids (family_id, first_name, last_name, school, grade, program, site, enrolled_at, created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
-      .bind(familyId, f.kid_first, f.kid_last, f.school, f.grade, f.program, f.neighborhood?.toLowerCase().includes('river') ? 'West Little River CC' : 'Citrus Grove MS', env.DEMO_TODAY, now).run();
+    const r = await env.DB.prepare(`INSERT INTO kids (org_id, family_id, first_name, last_name, school, grade, program, site, enrolled_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      .bind(orgId, familyId, f.kid_first, f.kid_last, f.school, f.grade, f.program, f.neighborhood?.toLowerCase().includes('river') ? 'West Little River CC' : 'Citrus Grove MS', env.DEMO_TODAY, now).run();
     kidId = Number(r.meta.last_row_id);
   }
-  await env.DB.prepare(`INSERT OR IGNORE INTO aliases (entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES ('kid',?,?,?,'form',?,?)`).bind(kidId, `${f.kid_first} ${f.kid_last}`, normalize(`${f.kid_first} ${f.kid_last}`), existingKid ? kidP : 1, now).run();
+  await env.DB.prepare(`INSERT OR IGNORE INTO aliases (org_id, entity, entity_id, raw_text, normalized, source, probability, first_seen_at) VALUES (?, 'kid',?,?,?,'form',?,?)`).bind(orgId, kidId, `${f.kid_first} ${f.kid_last}`, normalize(`${f.kid_first} ${f.kid_last}`), existingKid ? kidP : 1, now).run();
   const status: SignupResult['status'] = existingFam || existingKid ? 'linked' : famP >= 0.5 ? 'review' : 'new';
   const prob = existingFam ? famP : existingKid ? kidP : famP >= 0.5 ? famP : null;
-  const r = await env.DB.prepare(`INSERT INTO signups (source, raw_json, received_at, family_id, kid_id, resolve_probability, resolved_by, status) VALUES (?,?,?,?,?,?,?,?)`)
-    .bind(source, JSON.stringify(f), now, familyId, kidId, prob, 'decisions', status).run();
+  const r = await env.DB.prepare(`INSERT INTO signups (org_id, source, raw_json, received_at, family_id, kid_id, resolve_probability, resolved_by, status) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .bind(orgId, source, JSON.stringify(f), now, familyId, kidId, prob, 'decisions', status).run();
   const pct = (p: number) => `${Math.round(p * 100)}%`;
   const explanation = existingKid ? `${kidName} is already enrolled, so nothing was duplicated. Linked to the ${familyName} family (${pct(kidP)} sure).`
     : existingFam ? `${b.g} is already the ${familyName} family (${pct(famP)} sure). ${f.kid_first} was added to that family.`
     : status === 'review' ? `This might be the ${fam!.c.x.household_name} family (${pct(famP)} sure), so it is waiting for a quick review.`
     : `No existing family matched. Created the ${familyName} family.`;
-  await env.DB.prepare(`INSERT INTO activity (kind, text, bold, link, at) VALUES (?, ?, ?, ?, ?)`).bind(existingFam || existingKid ? 'merge' : 'signup', `Sign-up from ${b.g}: ${explanation}`, b.g, `/people/families/${familyId}`, now).run();
+  await env.DB.prepare(`INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, ?, ?, ?, ?, ?)`).bind(orgId, existingFam || existingKid ? 'merge' : 'signup', `Sign-up from ${b.g}: ${explanation}`, b.g, `/people/families/${familyId}`, now).run();
   return { signup_id: Number(r.meta.last_row_id), status, probability: prob, family: { id: familyId, name: familyName, existing: existingFam }, kid: { id: kidId, name: kidName, existing: existingKid }, explanation, ms: Date.now() - t0 };
 }
 
@@ -92,15 +92,15 @@ function validate(f: Partial<SignupForm>): SignupForm {
   return { guardian_first: f.guardian_first!.trim(), guardian_last: f.guardian_last!.trim(), phone: f.phone!.trim(), email: f.email?.trim(), language: lang, kid_first: f.kid_first!.trim(), kid_last: f.kid_last!.trim(), grade: f.grade?.trim() || '', school: f.school?.trim() || '', program: (['mentoring', 'workshop'].includes(String(f.program)) ? f.program : 'mentoring') as SignupForm['program'], neighborhood: f.neighborhood?.trim() };
 }
 
-export async function submit(env: Env, body: Partial<SignupForm>): Promise<SignupResult> {
+export async function submit(env: Env, orgId: number, body: Partial<SignupForm>): Promise<SignupResult> {
   const t0 = Date.now();
   const f = validate(body);
-  const [res] = await resolveMany(env, [f]);
-  const out = await save(env, 'webform', res);
+  const [res] = await resolveMany(env, orgId, [f]);
+  const out = await save(env, orgId, 'webform', res);
   return { ...out, ms: Date.now() - t0 };
 }
 
-export async function importCsv(env: Env, text: string): Promise<ImportResult> {
+export async function importCsv(env: Env, orgId: number, text: string): Promise<ImportResult> {
   const lines = text.replace(/\r/g, '').split('\n').filter((l) => l.trim());
   if (lines.length < 2) throw new HttpError(400, 'empty', 'That file has no rows.');
   const split = (l: string) => { const out: string[] = []; let cur = '', q = false; for (const ch of l) { if (ch === '"') q = !q; else if (ch === ',' && !q) { out.push(cur); cur = ''; } else cur += ch; } out.push(cur); return out.map((s) => s.trim()); };
@@ -119,10 +119,10 @@ export async function importCsv(env: Env, text: string): Promise<ImportResult> {
     };
   }).filter((f) => f.kid_first && (f.guardian_first || f.phone));
   if (!forms.length) throw new HttpError(400, 'columns', 'Could not find guardian and kid columns. Use headers like Guardian, Phone, Kid, Grade, School, Language.');
-  const resolved = await resolveMany(env, forms);
+  const resolved = await resolveMany(env, orgId, forms);
   const results: ImportResult['results'] = [];
   for (let i = 0; i < resolved.length; i++) {
-    const s = await save(env, 'spreadsheet import', resolved[i]);
+    const s = await save(env, orgId, 'spreadsheet import', resolved[i]);
     results.push({ row: i + 2, kid: s.kid.name, guardian: `${forms[i].guardian_first} ${forms[i].guardian_last}`.trim(), status: s.status, probability: s.probability, matched_to: s.family.existing ? `${s.family.name} family` : null });
   }
   return { rows: results.length, linked: results.filter((r) => r.status === 'linked').length, created: results.filter((r) => r.status === 'new').length, review: results.filter((r) => r.status === 'review').length, results };

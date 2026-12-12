@@ -181,13 +181,14 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
 
 /* ---------- header ---------- */
 export function Header() {
-  const { openCount, pulse } = useApp()
+  const { openCount, pulse, auth, logout } = useApp()
   const reportGlow = useRecent(pulse.report)
   const [palette, setPalette] = useState(false)
   const [menu, setMenu] = useState(false)
   const [about, setAbout] = useState(false)
   const reset = useReset()
   const menuRef = useRef<HTMLDivElement>(null)
+  const nav = useNavigate()
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -204,6 +205,18 @@ export function Header() {
   }, [menu])
   const closeMenu = useCallback(() => setMenu(false), [])
   useEscape(closeMenu, menu)
+
+  const displayName = IS_DEMO ? 'Marisol' : (auth.user?.name || auth.user?.email || 'Account')
+  const displaySub = IS_DEMO
+    ? 'Program manager · Tidepath'
+    : `${auth.org?.name || 'Organization'} · ${auth.role === 'owner' ? 'Owner' : auth.role === 'mentor' ? 'Mentor' : 'Staff'}`
+  const avatarLetter = displayName.trim().charAt(0).toUpperCase() || 'A'
+
+  const handleSignOut = async () => {
+    setMenu(false)
+    await logout()
+    nav('/signin', { replace: true })
+  }
 
   return (
     <header className="top">
@@ -222,18 +235,20 @@ export function Header() {
         <Icon name="bell" />{!!openCount && <span className="dot" />}
       </Link>
       <div className="avwrap" ref={menuRef}>
-        <button type="button" className="av g1" aria-label="Account menu" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>M</button>
+        <button type="button" className="av g1" aria-label="Account menu" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>{avatarLetter}</button>
         {menu && (
           <div className="menu" role="menu">
-            <div style={{ padding: '8px 12px 6px' }}><b>Marisol</b><div className="sub" style={{ fontSize: 13 }}>Program manager · Tidepath</div></div>
+            <div style={{ padding: '8px 12px 6px' }}><b>{displayName}</b><div className="sub" style={{ fontSize: 13 }}>{displaySub}</div></div>
             <div className="divider" style={{ margin: '6px 0' }} />
             <button role="menuitem" className="phone-only" onClick={() => { setMenu(false); setPalette(true) }}><Icon name="search" />Search</button>
+            {!IS_DEMO && <Link role="menuitem" to="/team" onClick={closeMenu}><Icon name="people" />Team and invites</Link>}
             {IS_DEMO && <Link role="menuitem" to="/lab" onClick={closeMenu}><Icon name="db" />Build a dataset</Link>}
             <Link role="menuitem" to="/integrations" onClick={closeMenu}><Icon name="plug" />Connected tools</Link>
             {IS_DEMO && <Link role="menuitem" to="/early-access" onClick={closeMenu}><Icon name="spark" />Become an early tester</Link>}
             {IS_DEMO && <Link role="menuitem" to="/signup" onClick={closeMenu}><Icon name="form" />Public sign-up form</Link>}
             <button role="menuitem" onClick={() => { setMenu(false); setAbout(true) }}><Icon name="info" />About and AI spend</button>
             {IS_DEMO && <button role="menuitem" onClick={() => { setMenu(false); reset.ask() }}><Icon name="reset" />Reset demo</button>}
+            {!IS_DEMO && <button role="menuitem" onClick={handleSignOut}><Icon name="reset" />Sign out</button>}
           </div>
         )}
       </div>

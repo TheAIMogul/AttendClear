@@ -64,4 +64,33 @@ Options:
 - B: Keep deploying staging manually with `npm run db:staging && npm run deploy:staging` and leave CI as check-only.
 Meanwhile: Deploying staging directly from the build environment at each milestone and moving immediately into M2.
 
+## M2: Organizations, sign-in, walls between nonprofits, DONE, 2026-12-12
+Commit: v2.0.0-alpha.2 on production (pushed: yes)
+Built:
+- Added migration `migrations/0006_orgs_and_auth.sql` creating `organizations` (with id=1 seeded for demo), `users`, `memberships` (`owner | staff | mentor`), `sessions_auth`, `login_tokens`, and `invites`, plus adding `org_id INTEGER NOT NULL DEFAULT 1` and indexes across all 19 tenant tables. Rebuilt `sessions` (`UNIQUE (org_id, photo_sha256)`, preserving `scenario_id`/`title`) along with its FK children (`attendance`, `hours`) in child-first order, plus `aliases` (`UNIQUE (org_id, entity, entity_id, normalized)`) and `integrations` (`PRIMARY KEY (org_id, key)`). Left `early_testers`, `demo_state`, and `rate_limits` global.
+- Configured Cloudflare Email Service `send_email` binding (`EMAIL`) and `EMAIL_FROM="hello@attendclear.com"` in `wrangler.jsonc` (top-level, `staging`, `production`) and regenerated `worker-configuration.d.ts`. Onboarded `attendclear.com` on Cloudflare Email Sending (subdomain tag `b1bbe3b9e5f7416a9e5346b3501c6d4e`, `dnsStatus: ready`) with DNS records published on `attendclear.com`:
+  - `MX cf-bounce.attendclear.com` -> `route1.mx.cloudflare.net` (82), `route2.mx.cloudflare.net` (94), `route3.mx.cloudflare.net` (98)
+  - `TXT cf-bounce.attendclear.com` -> `"v=spf1 include:_spf.mx.cloudflare.net ~all"`
+  - `TXT cf-bounce._domainkey.attendclear.com` -> DKIM RSA public key (`v=DKIM1; h=sha256; k=rsa; ...`)
+  - `TXT _dmarc.attendclear.com` -> `"v=DMARC1; p=reject;"`
+- Implemented `worker/lib/auth.ts` with 32-byte random tokens stored only as SHA-256 hex, `ac_session` cookies (`HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000; Secure` on https), 30-day sliding refresh (>= 1 hour), logout revocation, one-time atomic login link verification, generic non-enumerating sign-in link requests rate-limited by IP (10/15m) and email (5/15m), owner-only staff invites (20/org/hr, 7-day expiry, `403` for staff, `404` on cross-org revoke, atomic accept), HTML+text transactional emails from `hello@attendclear.com`, and `pruneAuth()` in the daily cron.
+- Centralized server-side `orgId` enforcement in `worker/index.ts` and org-scoped every query, join, subquery, insert, update, and 404 check across all `worker/lib/*.ts` modules and the daily cron. Product mode requires an authenticated session (`401` signed out) on every `/api/*` route except the 9 public health, early-tester, auth, and invite-preview/accept routes. Demo mode keeps `orgId = 1` with no sign-in.
+- Scoped uploaded R2 keys to `org/<orgId>/uploads/<sha>.<ext>` and gated `GET /api/photos/*` in product mode to require `key.startsWith("org/<orgId>/")`, reject path traversal before hitting R2 (`404`), and return `Cache-Control: private, no-store`.
+- Built product-mode sign-in, verification, invite acceptance, and team management UI (`src/pages/SignIn.tsx`, `src/pages/AuthVerify.tsx`, `src/pages/AcceptInvite.tsx`, `src/pages/Team.tsx`), auth state + gated polling in `src/components/AppContext.tsx`, route guards in `src/App.tsx`, and user/org/team/sign-out account menu in `src/components/Chrome.tsx`.
+Proof:
+- `npm run lint`: 0 errors, 32 pre-existing warnings (0 warnings across all 28 new and modified M2 files).
+- `npm run typecheck` (`tsc -b`) and `npx tsc -p test/tsconfig.json --noEmit`: passed cleanly.
+- `npm test` (`vitest run --maxWorkers=2`): 5 test files passed, 16 tests passed in 7.98s:
+  - `test/isolation.test.ts` (4 tests): verified 16/16 signed-out routes return `401` (including Org B R2 photo); table-driven test walked all 21 Org B single-resource routes (kids, families, mentors, followups, sheets, attendance, session evidence, R2 photos, path traversal, invites) as Org A with spoofed `org_id` in query, body, and header and proved all 21 return `404`; verified all 16 list/search/aggregate/export routes return zero Org B data; verified Org B reads its own resources and private photo (`200`, `Cache-Control: private, no-store`).
+  - `test/auth.test.ts` (4 tests): verified org signup, SHA-256-only token storage, one-time verify cookie attributes, replay `400`, sliding session cookie refresh, logout revocation (`401`), no email enumeration, email rate limit (`429`), owner invites, staff `403`, preview, accept, replay/revoked `400`, and signed-out demo mode (`200`).
+  - `test/modes.test.ts` (3 tests), `test/report.test.ts` (1 test), `test/matching.test.ts` (4 tests): all passed.
+- Staging migration and deploy: `npm run db:staging` applied `0006_orgs_and_auth.sql` (71 commands in 22.97ms, status ✅) to `attendclear-staging` (`9f2e1085-3d6a-430b-ae6f-ebd1e4dada2a`); `npm run deploy:staging` deployed `attendclear-staging` (Version ID `067dd493-599c-437c-b6d0-27be5bde6a3a`, `env.EMAIL` Send Email binding active).
+- Live checks: `https://staging.attendclear.com` -> `HTTP/2 302` to Cloudflare Access (`theaimogul.cloudflareaccess.com`); `https://demo.attendclear.com` -> `200` untouched; `https://attendclear.com` -> `200` untouched.
+Not done / deferred:
+- End-to-end browser click-through of sign-in email delivery on staging requires Micah's Cloudflare Access browser session (`micahberkley@gmail.com`); all auth, invite, and email sending paths are tested end-to-end in `test/auth.test.ts` and `env.EMAIL` is live and verified ready on `attendclear.com`.
+Risks or surprises:
+- Cloudflare D1 runs each migration file in a transaction where `PRAGMA foreign_keys=OFF` is a no-op and `DROP TABLE sessions` raises deferred FK errors if `attendance` and `hours` still reference `sessions`. Rebuilding `sessions` together with its two FK child tables (`attendance`, `hours`) in child-first order succeeded cleanly on both populated local D1 and remote staging D1 with `foreign_keys=ON`.
+Next: M3 (real clock in org time zone, remove hard-coded Tidepath/Marisol strings in product mode, arbitrary report periods, and polished empty states with 1440/375 screenshots).
+
+
 

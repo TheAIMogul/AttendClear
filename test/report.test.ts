@@ -12,7 +12,7 @@ describe('quarterly report math on seeded data', () => {
   });
 
   it('computes accurate KPIs, excludes unclear marks from attendance rate, and deduplicates hours', async () => {
-    const r = await views.report(workerEnv);
+    const r = await views.report(workerEnv, 1);
     const kpi = (key: string) => r.kpis.find((k) => k.key === key);
 
     // Verify KPIs against direct SQL queries on seeded Q1 FY2027 data (2026-07-01..2026-09-30)

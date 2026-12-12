@@ -32,7 +32,7 @@ export function ruleSeverity(f: Pick<KidFeatures, 'consecutive_misses' | 'misses
 }
 
 /** Next scheduled session for a program/site after `from`. Known schedules first, then "same weekday next week" from history. */
-export async function nextSession(env: Env, program: string, site: string, from: string): Promise<{ date: string; time: string } | null> {
+export async function nextSession(env: Env, orgId: number, program: string, site: string, from: string): Promise<{ date: string; time: string } | null> {
   const fixed: Record<string, { dow: number; time: string; every?: number; anchor?: string }> = {
     'mentoring|Citrus Grove MS': { dow: 3, time: '16:00' },
     'mentoring|West Little River CC': { dow: 4, time: '16:30' },
@@ -48,7 +48,7 @@ export async function nextSession(env: Env, program: string, site: string, from:
     const hit = order.find(([d, s]) => d > from && s === site);
     if (hit) return { date: hit[0], time: '18:00' };
   }
-  const last = await env.DB.prepare('SELECT held_at, start_time FROM sessions WHERE program=? AND site=? ORDER BY held_at DESC LIMIT 1').bind(program, site).first<{ held_at: string; start_time: string }>();
+  const last = await env.DB.prepare('SELECT held_at, start_time FROM sessions WHERE org_id=? AND program=? AND site=? ORDER BY held_at DESC LIMIT 1').bind(orgId, program, site).first<{ held_at: string; start_time: string }>();
   if (!last) return null;
   let d = last.held_at;
   while (d <= from) d = addDays(d, 7);
@@ -56,20 +56,20 @@ export async function nextSession(env: Env, program: string, site: string, from:
 }
 export const fmtNext = (n: { date: string; time: string } | null) => (n ? `${dowLong(n.date).slice(0, 3)} ${md(n.date)}, ${time12(n.time)}` : null);
 
-export async function featuresFor(env: Env, kidIds: number[]): Promise<KidFeatures[]> {
+export async function featuresFor(env: Env, orgId: number, kidIds: number[]): Promise<KidFeatures[]> {
   if (!kidIds.length) return [];
   const today = env.DEMO_TODAY;
   const since = addDays(today, -60);
   const ph = kidIds.map(() => '?').join(',');
   const kids = (await env.DB.prepare(`SELECT k.*, f.primary_contact_name AS guardian, f.relationship, f.phone, f.language, f.household_name,
-      (SELECT m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id WHERE x.kid_id=k.id AND x.ended_at IS NULL ORDER BY x.started_at DESC LIMIT 1) AS mentor,
-      (SELECT x.started_at FROM matches x WHERE x.kid_id=k.id AND x.ended_at IS NULL ORDER BY x.started_at DESC LIMIT 1) AS mentor_since
-      FROM kids k JOIN families f ON f.id=k.family_id WHERE k.id IN (${ph})`).bind(...kidIds).all()).results as Record<string, any>[];
-  const att = (await env.DB.prepare(`SELECT a.kid_id, a.mark, s.held_at, s.program, s.site FROM attendance a JOIN sessions s ON s.id=a.session_id
-      WHERE a.kid_id IN (${ph}) AND s.held_at >= ? AND s.status='confirmed' ORDER BY s.held_at`).bind(...kidIds, since).all()).results as Record<string, any>[];
-  const contacts = (await env.DB.prepare(`SELECT kid_id, MAX(happened_at) AS last FROM contacts WHERE kid_id IN (${ph}) GROUP BY kid_id`).bind(...kidIds).all()).results as Record<string, any>[];
-  const sent = (await env.DB.prepare(`SELECT kid_id, MAX(sent_at) AS last FROM followups WHERE kid_id IN (${ph}) AND sent_at IS NOT NULL GROUP BY kid_id`).bind(...kidIds).all()).results as Record<string, any>[];
-  const prior = (await env.DB.prepare(`SELECT kid_id, created_at, severity, status FROM followups WHERE kid_id IN (${ph}) AND status IN ('closed','sent','replied') ORDER BY created_at`).bind(...kidIds).all()).results as Record<string, any>[];
+      (SELECT m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id AND m.org_id=x.org_id WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL ORDER BY x.started_at DESC LIMIT 1) AS mentor,
+      (SELECT x.started_at FROM matches x WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL ORDER BY x.started_at DESC LIMIT 1) AS mentor_since
+      FROM kids k JOIN families f ON f.id=k.family_id AND f.org_id=k.org_id WHERE k.org_id=? AND k.id IN (${ph})`).bind(orgId, ...kidIds).all()).results as Record<string, any>[];
+  const att = (await env.DB.prepare(`SELECT a.kid_id, a.mark, s.held_at, s.program, s.site FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id
+      WHERE a.org_id=? AND a.kid_id IN (${ph}) AND s.held_at >= ? AND s.status='confirmed' ORDER BY s.held_at`).bind(orgId, ...kidIds, since).all()).results as Record<string, any>[];
+  const contacts = (await env.DB.prepare(`SELECT kid_id, MAX(happened_at) AS last FROM contacts WHERE org_id=? AND kid_id IN (${ph}) GROUP BY kid_id`).bind(orgId, ...kidIds).all()).results as Record<string, any>[];
+  const sent = (await env.DB.prepare(`SELECT kid_id, MAX(sent_at) AS last FROM followups WHERE org_id=? AND kid_id IN (${ph}) AND sent_at IS NOT NULL GROUP BY kid_id`).bind(orgId, ...kidIds).all()).results as Record<string, any>[];
+  const prior = (await env.DB.prepare(`SELECT kid_id, created_at, severity, status FROM followups WHERE org_id=? AND kid_id IN (${ph}) AND status IN ('closed','sent','replied') ORDER BY created_at`).bind(orgId, ...kidIds).all()).results as Record<string, any>[];
   const out: KidFeatures[] = [];
   for (const k of kids) {
     const mine = att.filter((a) => a.kid_id === k.id && a.program === k.program && (k.program !== 'mentoring' || a.site === k.site));
@@ -91,7 +91,7 @@ export async function featuresFor(env: Env, kidIds: number[]): Promise<KidFeatur
       mentor: k.mentor, mentor_since: k.mentor_since, sessions, consecutive_misses: consecutive, misses_30d: misses30.length, missed_dates: missedDates,
       last_present: lastPresent, last_contact: lastContact,
       prior_followups: prior.filter((p) => p.kid_id === k.id).map((p) => ({ date: String(p.created_at).slice(0, 10), severity: p.severity, outcome: p.status })),
-      next_session: await nextSession(env, k.program, k.site, today),
+      next_session: await nextSession(env, orgId, k.program, k.site, today),
     });
   }
   return out;
@@ -99,7 +99,7 @@ export async function featuresFor(env: Env, kidIds: number[]): Promise<KidFeatur
 
 export interface Scored { f: KidFeatures; severity: Severity; score: number; confidence: number; language: Lang; needs_review: boolean; source: 'decisions' | 'rules' }
 
-export async function score(env: Env, feats: KidFeatures[]): Promise<Scored[]> {
+export async function score(env: Env, orgId: number, feats: KidFeatures[]): Promise<Scored[]> {
   const today = env.DEMO_TODAY;
   const candidates = feats.filter((f) => f.sessions.length);
   if (!candidates.length) return [];
@@ -114,7 +114,7 @@ export async function score(env: Env, feats: KidFeatures[]): Promise<Scored[]> {
     last_present: f.last_present, last_contact_with_family: f.last_contact, prior_followups: f.prior_followups,
   })) };
   try {
-    const ans = await decide(env, 'followup_score', data, questions);
+    const ans = await decide(env, orgId, 'followup_score', data, questions);
     return candidates.map((f) => {
       const s = ans.get(`sev_${f.kid_id}`);
       const l = ans.get(`lang_${f.kid_id}`);
@@ -181,7 +181,7 @@ function dayWords(iso: string, lang: Lang): string {
   return lang === 'en' ? `${m} ${n}` : lang === 'es' ? `${n} de ${m}` : `${n} ${m}`;
 }
 
-export async function draftMessage(env: Env, f: KidFeatures, language: Lang): Promise<{ message: string; english: string | null; highlights: string[] }> {
+export async function draftMessage(env: Env, orgId: number, f: KidFeatures, language: Lang): Promise<{ message: string; english: string | null; highlights: string[] }> {
   const L = language;
   const mentorFirst = f.mentor ? f.mentor.split(' ')[0] : null;
   const facts = {
@@ -196,7 +196,7 @@ export async function draftMessage(env: Env, f: KidFeatures, language: Lang): Pr
   };
   const instructions = `You write short, warm, specific WhatsApp messages from ${env.ORG_NAME} to a parent or guardian. Write ONLY in ${LANG_NAME[L]}${L === 'ht' ? ' (Kreyòl ayisyen, standard orthography)' : ''}. Use ONLY the facts provided, worded exactly as given (dates, program word, place). Never invent names, dates, reasons or events. Under 70 words. Plain words a busy parent reads quickly. No emojis, no bullet points.
 Structure: greet the guardian respectfully by title and surname; say who is writing (${env.STAFF_NAME} from ${env.ORG_NAME}); say ${facts.kid_name} missed the listed sessions; say ${mentorFirst ? `${mentorFirst}, the mentor, is asking about ${facts.kid_name}` : 'the team misses them'}; ask if everything is OK; give the next session; invite a reply or a call to ${env.OFFICE_PHONE}; sign "${env.STAFF_NAME}, ${env.ORG_NAME}".`;
-  const raw = await respond(env, 'draft', { instructions, input: `Facts (JSON): ${JSON.stringify(facts)}`, schema: DRAFT_SCHEMA, effort: 'low', timeoutMs: 40000 });
+  const raw = await respond(env, orgId, 'draft', { instructions, input: `Facts (JSON): ${JSON.stringify(facts)}`, schema: DRAFT_SCHEMA, effort: 'low', timeoutMs: 40000 });
   const j = JSON.parse(raw) as { message: string; english: string; highlights: string[] };
   const must = [facts.kid_name, mentorFirst, facts.place, ...f.missed_dates.map((d) => dayWords(d, L))].filter(Boolean) as string[];
   const highlights = [...new Set([...(j.highlights || []), ...must])].filter((h) => h && j.message.includes(h) && h !== env.ORG_NAME && h !== env.OFFICE_PHONE && h !== env.STAFF_NAME);
@@ -204,33 +204,33 @@ Structure: greet the guardian respectfully by title and surname; say who is writ
 }
 
 /** Score kids and create/update exactly one open follow-up each. Returns what changed. */
-export async function refreshFollowups(env: Env, kidIds: number[], opts: { draft?: boolean } = {}) {
-  const feats = await featuresFor(env, kidIds);
-  const scored = await score(env, feats);
+export async function refreshFollowups(env: Env, orgId: number, kidIds: number[], opts: { draft?: boolean } = {}) {
+  const feats = await featuresFor(env, orgId, kidIds);
+  const scored = await score(env, orgId, feats);
   const now = nowISO(env);
   const created: { followup_id: number; kid_name: string; severity: Severity }[] = [];
   const updated: { followup_id: number; kid_name: string; from: Severity; to: Severity }[] = [];
   const drafts: Promise<void>[] = [];
   for (const s of scored) {
-    const open = await env.DB.prepare(`SELECT * FROM followups WHERE kid_id=? AND status='open' ORDER BY created_at DESC LIMIT 1`).bind(s.f.kid_id).first<Record<string, any>>();
+    const open = await env.DB.prepare(`SELECT * FROM followups WHERE org_id=? AND kid_id=? AND status='open' ORDER BY created_at DESC LIMIT 1`).bind(orgId, s.f.kid_id).first<Record<string, any>>();
     const reason = { missed: s.f.missed_dates, consecutive_misses: s.f.consecutive_misses, misses_30d: s.f.misses_30d, last_present: s.f.last_present, next: fmtNext(s.f.next_session), source: s.source };
     const facts = factsFor(s.f);
     if (s.severity === 'fine') {
-      if (open) await env.DB.prepare(`UPDATE followups SET status='closed', closed_at=?, updated_at=? WHERE id=?`).bind(now, now, open.id).run();
+      if (open) await env.DB.prepare(`UPDATE followups SET status='closed', closed_at=?, updated_at=? WHERE id=? AND org_id=?`).bind(now, now, open.id, orgId).run();
       continue;
     }
     let id: number;
     const needsDraft = SEV_RANK[s.severity] >= 2;
     if (!open) {
-      const r = await env.DB.prepare(`INSERT INTO followups (kid_id, family_id, reason_json, severity, severity_score, severity_confidence, needs_review, language, facts_json, status, first_miss_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?)`)
-        .bind(s.f.kid_id, s.f.family_id, JSON.stringify(reason), s.severity, s.score, s.confidence, s.needs_review ? 1 : 0, s.language, JSON.stringify(facts), s.f.missed_dates[0] ?? null, now, now).run();
+      const r = await env.DB.prepare(`INSERT INTO followups (org_id, kid_id, family_id, reason_json, severity, severity_score, severity_confidence, needs_review, language, facts_json, status, first_miss_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?)`)
+        .bind(orgId, s.f.kid_id, s.f.family_id, JSON.stringify(reason), s.severity, s.score, s.confidence, s.needs_review ? 1 : 0, s.language, JSON.stringify(facts), s.f.missed_dates[0] ?? null, now, now).run();
       id = Number(r.meta.last_row_id);
       if (needsDraft) created.push({ followup_id: id, kid_name: s.f.name, severity: s.severity });
     } else {
       id = open.id;
       const changed = open.severity !== s.severity || JSON.parse(open.reason_json || '{}').missed?.join() !== s.f.missed_dates.join();
-      await env.DB.prepare(`UPDATE followups SET reason_json=?, severity=?, severity_score=?, severity_confidence=?, needs_review=?, language=?, facts_json=?, updated_at=? WHERE id=?`)
-        .bind(JSON.stringify(reason), s.severity, s.score, s.confidence, s.needs_review ? 1 : 0, s.language, JSON.stringify(facts), now, id).run();
+      await env.DB.prepare(`UPDATE followups SET reason_json=?, severity=?, severity_score=?, severity_confidence=?, needs_review=?, language=?, facts_json=?, updated_at=? WHERE id=? AND org_id=?`)
+        .bind(JSON.stringify(reason), s.severity, s.score, s.confidence, s.needs_review ? 1 : 0, s.language, JSON.stringify(facts), now, id, orgId).run();
       if (open.severity !== s.severity && SEV_RANK[s.severity] >= 2) {
         if (SEV_RANK[open.severity as Severity] >= 2) updated.push({ followup_id: id, kid_name: s.f.name, from: open.severity, to: s.severity });
         else created.push({ followup_id: id, kid_name: s.f.name, severity: s.severity });
@@ -240,17 +240,17 @@ export async function refreshFollowups(env: Env, kidIds: number[], opts: { draft
     if (needsDraft && opts.draft !== false) {
       drafts.push((async () => {
         try {
-          const d = await draftMessage(env, s.f, s.language);
-          await env.DB.prepare(`UPDATE followups SET draft_text=?, draft_translation=?, facts_json=?, updated_at=? WHERE id=?`)
-            .bind(d.message, d.english, JSON.stringify({ facts, highlights: d.highlights }), nowISO(env), id).run();
+          const d = await draftMessage(env, orgId, s.f, s.language);
+          await env.DB.prepare(`UPDATE followups SET draft_text=?, draft_translation=?, facts_json=?, updated_at=? WHERE id=? AND org_id=?`)
+            .bind(d.message, d.english, JSON.stringify({ facts, highlights: d.highlights }), nowISO(env), id, orgId).run();
         } catch (e) { console.error('draft failed', e); }
       })());
     }
   }
   await Promise.all(drafts);
   if (created.length || updated.length) {
-    await env.DB.prepare(`INSERT INTO activity (kind, text, bold, link, at) VALUES ('draft', ?, ?, '/calls', ?)`)
-      .bind(`Wrote ${created.length + updated.length} message${created.length + updated.length > 1 ? 's' : ''} for families to call`, `${created.length + updated.length} message${created.length + updated.length > 1 ? 's' : ''}`, now).run();
+    await env.DB.prepare(`INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, 'draft', ?, ?, '/calls', ?)`)
+      .bind(orgId, `Wrote ${created.length + updated.length} message${created.length + updated.length > 1 ? 's' : ''} for families to call`, `${created.length + updated.length} message${created.length + updated.length > 1 ? 's' : ''}`, now).run();
   }
   return { created, updated, scored };
 }

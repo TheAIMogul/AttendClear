@@ -4,6 +4,7 @@ import type {
   MentorListItem, MentorDetail, SignupItem, SignupForm, SignupResult, ImportResult,
   ReportResponse, EvidenceResponse, Integration, SearchResult, AboutResponse,
   ScenarioResult, EditResponse, LiveSummary, Mark,
+  AuthMeResponse, AuthSessionResponse, InvitePreviewResponse, InviteRole, TeamInvite, TeamResponse,
 } from '../shared/types'
 
 export class ApiError extends Error {
@@ -107,6 +108,17 @@ export const api = {
   patchFamily: (id: number, body: { primary_contact_name?: string; relationship?: string; phone?: string; language?: Lang; neighborhood?: string }) =>
     req<EditResponse>('PATCH', `/api/families/${id}`, body),
   addToSession: (sessionId: number, kid_id: number, mark: Mark) => req<EditResponse>('PATCH', `/api/sessions/${sessionId}/attendance`, { kid_id, mark }),
+
+  // auth & team
+  authMe: () => get<AuthMeResponse>('/api/auth/me'),
+  requestLink: (body: { email: string; org_name?: string; name?: string }) => post<{ ok: true; message: string }>('/api/auth/request-link', body),
+  verifyLink: (token: string) => post<AuthSessionResponse>('/api/auth/verify', { token }),
+  logout: () => post<{ ok: true }>('/api/auth/logout'),
+  team: () => get<TeamResponse>('/api/org/team'),
+  createInvite: (body: { email: string; role: InviteRole }) => post<TeamInvite>('/api/invites', body),
+  revokeInvite: (id: number) => req<{ ok: true }>('DELETE', `/api/invites/${id}`),
+  previewInvite: (token: string) => get<InvitePreviewResponse>(`/api/invites/preview${qs({ token })}`),
+  acceptInvite: (body: { token: string; name?: string }) => post<AuthSessionResponse>('/api/invites/accept', body),
 }
 
 export function errMsg(e: unknown): string {

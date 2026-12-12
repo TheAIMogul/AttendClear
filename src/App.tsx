@@ -3,7 +3,7 @@ import { Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router
 import { AppProvider, useApp } from './components/AppContext'
 import { DemoBanner, Header, PhoneBar } from './components/Chrome'
 import LaunchPopup from './components/LaunchPopup'
-import { IconSprite } from './components/ui'
+import { IconSprite, Shimmer } from './components/ui'
 import { IS_DEMO } from './mode'
 import Welcome from './pages/Welcome'
 import Stage from './pages/Stage'
@@ -20,14 +20,33 @@ import Integrations from './pages/Integrations'
 import Signup from './pages/Signup'
 import EarlyAccess from './pages/EarlyAccess'
 import Lab from './pages/Lab'
+import SignIn from './pages/SignIn'
+import AuthVerify from './pages/AuthVerify'
+import AcceptInvite from './pages/AcceptInvite'
+import Team from './pages/Team'
 
 function Layout() {
   const { pathname } = useLocation()
-  const { refreshCounts } = useApp()
+  const { auth, refreshCounts } = useApp()
   useEffect(() => {
     window.scrollTo(0, 0)
-    refreshCounts()
-  }, [pathname, refreshCounts])
+    if (auth.status === 'signed_in') refreshCounts()
+  }, [pathname, auth.status, refreshCounts])
+
+  if (!IS_DEMO && auth.status === 'loading') {
+    return (
+      <main className="wrap" style={{ paddingTop: 48 }}>
+        <section className="card white" style={{ padding: 28, maxWidth: 460, margin: '0 auto' }}>
+          <Shimmer h={18} w="45%" />
+          <Shimmer h={14} w="75%" style={{ marginTop: 12 }} />
+        </section>
+      </main>
+    )
+  }
+  if (!IS_DEMO && auth.status === 'signed_out') {
+    return <Navigate to="/signin" replace />
+  }
+
   return (
     <>
       {IS_DEMO && <DemoBanner />}
@@ -58,8 +77,11 @@ export default function App() {
       <Routes>
         <Route path="/" element={IS_DEMO ? <Stage /> : <Navigate to="/today" replace />} />
         {IS_DEMO && <Route path="/welcome" element={<Welcome />} />}
-        <Route path="/signup" element={<Signup />} />
+        {IS_DEMO && <Route path="/signup" element={<Signup />} />}
         <Route path="/early-access" element={<EarlyAccess />} />
+        {!IS_DEMO && <Route path="/signin" element={<SignIn />} />}
+        {!IS_DEMO && <Route path="/auth/verify" element={<AuthVerify />} />}
+        {!IS_DEMO && <Route path="/invite" element={<AcceptInvite />} />}
         <Route element={<Layout />}>
           <Route path="/today" element={<Today />} />
           <Route path="/snap" element={<SnapStart />} />
@@ -72,6 +94,7 @@ export default function App() {
           <Route path="/people/mentors/:id" element={<MentorDetail />} />
           <Route path="/report" element={<Report />} />
           <Route path="/integrations" element={<Integrations />} />
+          {!IS_DEMO && <Route path="/team" element={<Team />} />}
           {IS_DEMO && <Route path="/lab" element={<Lab />} />}
           <Route path="*" element={<NotFound />} />
         </Route>

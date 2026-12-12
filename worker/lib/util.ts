@@ -104,6 +104,11 @@ export class HttpError extends Error {
   constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; }
 }
 
+export class RateLimitError extends HttpError {
+  retryAfter: number;
+  constructor(retryAfter: number, message: string) { super(429, 'rate_limited', message); this.retryAfter = retryAfter; }
+}
+
 export function sha256Hex(buf: ArrayBuffer): Promise<string> {
   return crypto.subtle.digest('SHA-256', buf).then((h) => [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join(''));
 }

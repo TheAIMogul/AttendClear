@@ -9,9 +9,9 @@ type Row = Record<string, any>;
 const SITES = ['Citrus Grove MS', 'West Little River CC', 'Tidepath office'];
 const SITE_KEY: Record<string, string> = { 'Citrus Grove MS': 'CG', 'West Little River CC': 'WLR', 'Tidepath office': 'OFF' };
 
-async function storePhoto(env: Env, bytes: ArrayBuffer, mime: string, photoUrl: string | null, t0: number): Promise<UploadResponse> {
+async function storePhoto(env: Env, orgId: number, bytes: ArrayBuffer, mime: string, photoUrl: string | null, t0: number): Promise<UploadResponse> {
   const sha = await sha256Hex(bytes);
-  const existing = await env.DB.prepare('SELECT id, status, captured_at, photo_url FROM sessions WHERE photo_sha256=?').bind(sha).first<Row>();
+  const existing = await env.DB.prepare('SELECT id, status, captured_at, photo_url FROM sessions WHERE org_id=? AND photo_sha256=?').bind(orgId, sha).first<Row>();
   if (existing) {
     if (existing.status === 'confirmed') return { session_id: existing.id, photo_url: existing.photo_url, status: 'already_captured', captured_at: existing.captured_at, upload_ms: Date.now() - t0 };
     return { session_id: existing.id, photo_url: existing.photo_url, status: 'reading', upload_ms: Date.now() - t0 };
@@ -19,33 +19,33 @@ async function storePhoto(env: Env, bytes: ArrayBuffer, mime: string, photoUrl: 
   let url = photoUrl;
   let key: string | null = null;
   if (!url) {
-    key = `uploads/${sha.slice(0, 24)}.${mime.includes('png') ? 'png' : 'jpg'}`;
+    key = `org/${orgId}/uploads/${sha.slice(0, 24)}.${mime.includes('png') ? 'png' : 'jpg'}`;
     await env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: mime } });
     url = `/api/photos/${key}`;
   }
-  const r = await env.DB.prepare(`INSERT INTO sessions (program, site, held_at, source, photo_key, photo_url, photo_sha256, status, captured_by, created_at) VALUES ('mentoring', '', ?, 'photo', ?, ?, ?, 'uploaded', ?, ?)`)
-    .bind(env.DEMO_TODAY, key, url, sha, env.STAFF_NAME, nowISO(env)).run();
+  const r = await env.DB.prepare(`INSERT INTO sessions (org_id, program, site, held_at, source, photo_key, photo_url, photo_sha256, status, captured_by, created_at) VALUES (?, 'mentoring', '', ?, 'photo', ?, ?, ?, 'uploaded', ?, ?)`)
+    .bind(orgId, env.DEMO_TODAY, key, url, sha, env.STAFF_NAME, nowISO(env)).run();
   return { session_id: Number(r.meta.last_row_id), photo_url: url, status: 'reading', upload_ms: Date.now() - t0 };
 }
 
-export async function upload(env: Env, file: File): Promise<UploadResponse> {
+export async function upload(env: Env, orgId: number, file: File): Promise<UploadResponse> {
   const t0 = Date.now();
   if (!file || !file.size) throw new HttpError(400, 'no_photo', 'Attach a photo of the sheet.');
   if (file.size > 12 * 1024 * 1024) throw new HttpError(413, 'too_big', 'That photo is over 12 MB. Try again with a smaller one.');
-  return storePhoto(env, await file.arrayBuffer(), file.type || 'image/jpeg', null, t0);
+  return storePhoto(env, orgId, await file.arrayBuffer(), file.type || 'image/jpeg', null, t0);
 }
 
-export async function captureSample(env: Env, origin: string, key: string): Promise<UploadResponse> {
+export async function captureSample(env: Env, orgId: number, origin: string, key: string): Promise<UploadResponse> {
   const t0 = Date.now();
   const s = SAMPLES.find((x) => x.key === key);
   if (!s) throw new HttpError(404, 'no_sample', 'That sample sheet does not exist.');
   const res = await env.ASSETS.fetch(new Request(new URL(s.photo_url, origin)));
   if (!res.ok) throw new HttpError(500, 'asset', 'Could not load the sample photo.');
-  return storePhoto(env, await res.arrayBuffer(), 'image/jpeg', s.photo_url, t0);
+  return storePhoto(env, orgId, await res.arrayBuffer(), 'image/jpeg', s.photo_url, t0);
 }
 
 async function photoBytes(env: Env, origin: string, s: Row): Promise<{ bytes: ArrayBuffer; mime: string }> {
-  if (s.photo_key && String(s.photo_key).startsWith('uploads/')) {
+  if (s.photo_key && (String(s.photo_key).startsWith('org/') || String(s.photo_key).startsWith('uploads/'))) {
     const o = await env.PHOTOS.get(s.photo_key);
     if (!o) throw new HttpError(404, 'photo_missing', 'The photo for this sheet is missing.');
     return { bytes: await o.arrayBuffer(), mime: o.httpMetadata?.contentType || 'image/jpeg' };
@@ -70,11 +70,11 @@ function parseSite(s: string): { site: string; conf: number } {
 function parseProgram(s: string): Program { const n = normalize(s); return n.includes('work') ? 'workshop' : n.includes('couns') ? 'counseling' : 'mentoring'; }
 
 /** Candidate generation in code: blocking by site/program plus string similarity and the alias table. */
-async function candidatesFor(env: Env, rows: SheetRead['rows'], site: string, program: string) {
+async function candidatesFor(env: Env, orgId: number, rows: SheetRead['rows'], site: string, program: string) {
   const kids = (await env.DB.prepare(`SELECT k.id, k.first_name, k.last_name, k.preferred_name, k.grade, k.school, k.program, k.site,
-      (SELECT m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id WHERE x.kid_id=k.id AND x.ended_at IS NULL LIMIT 1) mentor
-    FROM kids k WHERE k.program != 'counseling' AND k.status != 'exited'`).all()).results as Row[];
-  const aliasRows = (await env.DB.prepare(`SELECT entity_id, raw_text FROM aliases WHERE entity='kid'`).all()).results as Row[];
+      (SELECT m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id AND m.org_id=x.org_id WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL LIMIT 1) mentor
+    FROM kids k WHERE k.org_id=? AND k.program != 'counseling' AND k.status != 'exited'`).bind(orgId).all()).results as Row[];
+  const aliasRows = (await env.DB.prepare(`SELECT entity_id, raw_text FROM aliases WHERE org_id=? AND entity='kid'`).bind(orgId).all()).results as Row[];
   const aliasMap = new Map<number, string[]>();
   for (const a of aliasRows) aliasMap.set(a.entity_id, [...(aliasMap.get(a.entity_id) || []), a.raw_text]);
   return rows.map((r) => {
@@ -88,8 +88,8 @@ async function candidatesFor(env: Env, rows: SheetRead['rows'], site: string, pr
   });
 }
 
-export async function read(env: Env, origin: string, sessionId: number): Promise<ReadResponse> {
-  const s = await env.DB.prepare('SELECT * FROM sessions WHERE id=?').bind(sessionId).first<Row>();
+export async function read(env: Env, orgId: number, origin: string, sessionId: number): Promise<ReadResponse> {
+  const s = await env.DB.prepare('SELECT * FROM sessions WHERE id=? AND org_id=?').bind(sessionId, orgId).first<Row>();
   if (!s) throw new HttpError(404, 'no_session', 'That sheet does not exist.');
   if (s.read_json && s.status !== 'confirmed') { const cached = JSON.parse(s.read_json); if (cached.rows) return cached as ReadResponse; }
   if (s.status === 'confirmed') throw new HttpError(409, 'already_captured', `This sheet was already captured on ${md(s.captured_at || s.held_at)}.`);
@@ -98,7 +98,7 @@ export async function read(env: Env, origin: string, sessionId: number): Promise
   let readOut: SheetRead, source: ReadResponse['read_source'] = 'live', model = env.VISION_MODEL as string;
   const verified = VERIFIED_READS[s.photo_sha256];
   try {
-    const r = await readSheet(env, bytes, mime, verified ? { primaryOnly: true, primaryTimeoutMs: 25000 } : {});
+    const r = await readSheet(env, orgId, bytes, mime, verified ? { primaryOnly: true, primaryTimeoutMs: 25000 } : {});
     readOut = r.read; model = r.model;
   } catch (e) {
     if (!verified) throw new HttpError(502, 'read_failed', "Couldn't read this sheet. Try a clearer photo, or type the names.");
@@ -110,7 +110,7 @@ export async function read(env: Env, origin: string, sessionId: number): Promise
   const doubtful = readOut.rows.filter((r) => r.name_as_written.trim() && r.mark !== 'present');
   if (doubtful.length && source === 'live') {
     try {
-      const ans = await decide(env, 'mark_check', { sheet: 'Attendance sheet with numbered rows and a HERE ✓ column on the right.', rows: doubtful.map((r) => ({ row: r.row_index, name: r.name_as_written })) },
+      const ans = await decide(env, orgId, 'mark_check', { sheet: 'Attendance sheet with numbered rows and a HERE ✓ column on the right.', rows: doubtful.map((r) => ({ row: r.row_index, name: r.name_as_written })) },
         doubtful.map((r) => ({ type: 'choice' as const, name: `m${r.row_index}`, instructions: `Look closely at numbered row ${r.row_index} ("${r.name_as_written}") on the photo. What is in its HERE ✓ box at the right edge?`, choices: [
           { value: 'present', description: 'A complete check mark' }, { value: 'unclear', description: 'A partial, short, faint or half-finished mark' }, { value: 'absent', description: 'Empty, no ink at all' }] })),
         'Read the check marks on this attendance sheet photo.', `data:${mime};base64,${toBase64(bytes)}`);
@@ -129,12 +129,12 @@ export async function read(env: Env, origin: string, sessionId: number): Promise
   const program = parseProgram(readOut.header.program);
   const heldAt = parseDate(readOut.header.date, env.DEMO_TODAY);
   const facName = normalize(readOut.header.facilitator).split(' ')[0];
-  const mentors = (await env.DB.prepare('SELECT id, full_name FROM mentors').all()).results as Row[];
+  const mentors = (await env.DB.prepare('SELECT id, full_name FROM mentors WHERE org_id=?').bind(orgId).all()).results as Row[];
   const fac = mentors.find((m) => normalize(m.full_name).split(' ')[0] === facName) ?? null;
 
   // Name resolution: one Decisions request for the whole sheet
   const tMatch = Date.now();
-  const blocks = await candidatesFor(env, rows, site, program);
+  const blocks = await candidatesFor(env, orgId, rows, site, program);
   const questions = blocks.flatMap((b) => b.cands.map((c) => ({ type: 'predicate' as const, name: `r${b.row.row_index}_k${c.k.id}`,
     instructions: `Is the handwritten row R${b.row.row_index} ("${b.row.name_as_written}") the same child as enrolled kid K${c.k.id}? Consider nicknames, missing accents, abbreviations like "Rmz" for Ramírez, initials, and that this sheet is from ${site} ${program}. A different first name is a different child.` })));
   const data = {
@@ -148,7 +148,7 @@ export async function read(env: Env, origin: string, sessionId: number): Promise
   let probs = new Map<string, number>();
   let decisionsOk = true;
   try {
-    const ans = await decide(env, 'name_match', data, questions, 'A program manager photographed a paper attendance sheet. Match each handwritten row to an enrolled kid only when it is clearly the same child.');
+    const ans = await decide(env, orgId, 'name_match', data, questions, 'A program manager photographed a paper attendance sheet. Match each handwritten row to an enrolled kid only when it is clearly the same child.');
     for (const [k, v] of ans) if (v.type === 'predicate') probs.set(k, v.probability);
   } catch (e) {
     console.error('decisions failed, using string similarity', e);
@@ -170,8 +170,8 @@ export async function read(env: Env, origin: string, sessionId: number): Promise
 
   // Preview of what saving will change (rules only, instant)
   const matched = outRows.filter((r) => r.best && r.decision === 'auto');
-  const feats = await featuresFor(env, matched.map((r) => r.best!.kid_id));
-  const openSev = new Map<number, Severity>(((await env.DB.prepare(`SELECT kid_id, severity FROM followups WHERE status='open'`).all()).results as Row[]).map((r) => [r.kid_id, r.severity]));
+  const feats = await featuresFor(env, orgId, matched.map((r) => r.best!.kid_id));
+  const openSev = new Map<number, Severity>(((await env.DB.prepare(`SELECT kid_id, severity FROM followups WHERE org_id=? AND status='open'`).bind(orgId).all()).results as Row[]).map((r) => [r.kid_id, r.severity]));
   const changes: ReadResponse['preview']['followup_changes'] = [];
   for (const f of feats) {
     const row = matched.find((r) => r.best!.kid_id === f.kid_id)!;
@@ -192,25 +192,30 @@ export async function read(env: Env, origin: string, sessionId: number): Promise
     models: { vision: source === 'live' ? model : 'verified copy', decisions: decisionsOk ? env.DECISIONS_MODEL : 'string similarity (offline)' },
     preview: { attendance: outRows.length, new_spellings: outRows.filter((r) => r.new_spelling).length, hours: program === 'mentoring' || program === 'workshop' ? 2 : 0, facilitator: fac?.full_name ?? readOut.header.facilitator, followup_changes: changes },
   };
-  await env.DB.prepare(`UPDATE sessions SET program=?, site=?, held_at=?, facilitator_mentor_id=?, header_confidence=?, read_json=?, read_source=?, status='read' WHERE id=?`)
-    .bind(program, site, heldAt, fac?.id ?? null, resp.header.confidence, JSON.stringify(resp), source, sessionId).run();
-  await env.DB.prepare(`INSERT INTO activity (kind, text, bold, link, at) VALUES ('read', ?, ?, ?, ?)`)
-    .bind(`Read ${outRows.length} names from the ${SITE_SHORT[site] ?? site} ${program} sheet`, `${outRows.length} names`, `/snap/${sessionId}`, nowISO(env)).run();
+  await env.DB.prepare(`UPDATE sessions SET program=?, site=?, held_at=?, facilitator_mentor_id=?, header_confidence=?, read_json=?, read_source=?, status='read' WHERE id=? AND org_id=?`)
+    .bind(program, site, heldAt, fac?.id ?? null, resp.header.confidence, JSON.stringify(resp), source, sessionId, orgId).run();
+  await env.DB.prepare(`INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, 'read', ?, ?, ?, ?)`)
+    .bind(orgId, `Read ${outRows.length} names from the ${SITE_SHORT[site] ?? site} ${program} sheet`, `${outRows.length} names`, `/snap/${sessionId}`, nowISO(env)).run();
   return resp;
 }
 
-export async function confirm(env: Env, sessionId: number, body: ConfirmRequest): Promise<ConfirmResponse> {
+export async function confirm(env: Env, orgId: number, sessionId: number, body: ConfirmRequest): Promise<ConfirmResponse> {
   const t0 = Date.now();
-  const s = await env.DB.prepare('SELECT * FROM sessions WHERE id=?').bind(sessionId).first<Row>();
+  const s = await env.DB.prepare('SELECT * FROM sessions WHERE id=? AND org_id=?').bind(sessionId, orgId).first<Row>();
   if (!s) throw new HttpError(404, 'no_session', 'That sheet does not exist.');
   if (s.status === 'confirmed') throw new HttpError(409, 'already_captured', `This sheet was already captured on ${md(s.captured_at || s.held_at)}.`);
   const read: ReadResponse | null = s.read_json ? JSON.parse(s.read_json) : null;
   const now = nowISO(env);
   const h = body.header;
   if (!h?.program || !h.site || !h.held_at) throw new HttpError(400, 'header', 'Program, site and date are required.');
+  let facId = h.facilitator_mentor_id ?? null;
+  if (facId !== null) {
+    const validMentor = await env.DB.prepare('SELECT id FROM mentors WHERE id=? AND org_id=?').bind(facId, orgId).first();
+    if (!validMentor) facId = null;
+  }
   const startTime = h.program === 'mentoring' ? (h.site === 'Citrus Grove MS' ? '16:00' : '16:30') : h.program === 'workshop' ? '18:00' : '15:00';
-  await env.DB.prepare(`UPDATE sessions SET program=?, site=?, held_at=?, start_time=?, facilitator_mentor_id=?, status='confirmed', captured_at=?, captured_by=? WHERE id=?`)
-    .bind(h.program, h.site, h.held_at, startTime, h.facilitator_mentor_id, now, env.STAFF_NAME, sessionId).run();
+  await env.DB.prepare(`UPDATE sessions SET program=?, site=?, held_at=?, start_time=?, facilitator_mentor_id=?, status='confirmed', captured_at=?, captured_by=? WHERE id=? AND org_id=?`)
+    .bind(h.program, h.site, h.held_at, startTime, facId, now, env.STAFF_NAME, sessionId, orgId).run();
   let present = 0, absent = 0, unclear = 0, aliases = 0, newKids = 0;
   const kidIds: number[] = [];
   const stmts: D1PreparedStatement[] = [];
@@ -218,47 +223,53 @@ export async function confirm(env: Env, sessionId: number, body: ConfirmRequest)
     const rr = read?.rows.find((x) => x.row_index === r.row_index);
     const raw = rr?.raw_text ?? '';
     const bbox = rr?.bbox ? JSON.stringify(rr.bbox) : null;
-    if (r.action === 'skip') { stmts.push(env.DB.prepare(`INSERT INTO attendance (session_id, kid_id, raw_text, mark, row_index, bbox, match_probability, match_method, confirmed_at) VALUES (?,NULL,?,?,?,?,?, 'skipped', ?)`).bind(sessionId, raw, r.mark, r.row_index, bbox, rr?.best?.probability ?? null, now)); continue; }
+    if (r.action === 'skip') { stmts.push(env.DB.prepare(`INSERT INTO attendance (org_id, session_id, kid_id, raw_text, mark, row_index, bbox, match_probability, match_method, confirmed_at) VALUES (?,?,NULL,?,?,?,?,?, 'skipped', ?)`).bind(orgId, sessionId, raw, r.mark, r.row_index, bbox, rr?.best?.probability ?? null, now)); continue; }
     let kidId = r.kid_id;
     let method: 'auto' | 'staff' | 'new' = 'staff';
     if (r.action === 'new') {
       const first = r.new_kid?.first_name?.trim() || raw.split(' ')[0] || 'New';
       const last = r.new_kid?.last_name?.trim() || raw.split(' ').slice(1).join(' ') || '';
-      const fam = await env.DB.prepare(`INSERT INTO families (household_name, primary_contact_name, relationship, language, neighborhood, created_from, created_at) VALUES (?, 'To be added', 'Guardian', 'en', ?, 'sheet', ?)`).bind(last || first, h.site === 'West Little River CC' ? 'West Little River' : 'Little Havana', now).run();
-      const k = await env.DB.prepare(`INSERT INTO kids (family_id, first_name, last_name, school, grade, program, site, enrolled_at, created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
-        .bind(fam.meta.last_row_id, first, last, h.site === 'Citrus Grove MS' ? 'Citrus Grove MS' : '', '', h.program, h.site, h.held_at, now).run();
+      const fam = await env.DB.prepare(`INSERT INTO families (org_id, household_name, primary_contact_name, relationship, language, neighborhood, created_from, created_at) VALUES (?, ?, 'To be added', 'Guardian', 'en', ?, 'sheet', ?)`).bind(orgId, last || first, h.site === 'West Little River CC' ? 'West Little River' : 'Little Havana', now).run();
+      const k = await env.DB.prepare(`INSERT INTO kids (org_id, family_id, first_name, last_name, school, grade, program, site, enrolled_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+        .bind(orgId, fam.meta.last_row_id, first, last, h.site === 'Citrus Grove MS' ? 'Citrus Grove MS' : '', '', h.program, h.site, h.held_at, now).run();
       kidId = Number(k.meta.last_row_id); method = 'new'; newKids++;
-      await env.DB.prepare(`INSERT INTO activity (kind, text, bold, link, at) VALUES ('signup', ?, ?, ?, ?)`).bind(`New kid from the sheet: ${first} ${last}. Family details to add.`, `${first} ${last}`, `/people/kids/${kidId}`, now).run();
-    } else if (rr?.best && rr.best.kid_id === kidId && rr.best.probability >= 0.85) method = 'auto';
+      await env.DB.prepare(`INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, 'signup', ?, ?, ?, ?)`).bind(orgId, `New kid from the sheet: ${first} ${last}. Family details to add.`, `${first} ${last}`, `/people/kids/${kidId}`, now).run();
+    } else {
+      if (kidId) {
+        const ownsKid = await env.DB.prepare('SELECT id FROM kids WHERE id=? AND org_id=?').bind(kidId, orgId).first();
+        if (!ownsKid) throw new HttpError(404, 'no_kid', 'No such kid.');
+      }
+      if (rr?.best && rr.best.kid_id === kidId && rr.best.probability >= 0.85) method = 'auto';
+    }
     if (!kidId) continue;
     kidIds.push(kidId);
     if (r.mark === 'present') present++; else if (r.mark === 'absent') absent++; else unclear++;
     const prob = rr?.candidates.find((c) => c.kid_id === kidId)?.probability ?? (method === 'new' ? 1 : null);
-    stmts.push(env.DB.prepare(`INSERT INTO attendance (session_id, kid_id, raw_text, mark, row_index, bbox, match_probability, match_method, confirmed_at) VALUES (?,?,?,?,?,?,?,?,?)`).bind(sessionId, kidId, raw, r.mark, r.row_index, bbox, prob, method, now));
+    stmts.push(env.DB.prepare(`INSERT INTO attendance (org_id, session_id, kid_id, raw_text, mark, row_index, bbox, match_probability, match_method, confirmed_at) VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(orgId, sessionId, kidId, raw, r.mark, r.row_index, bbox, prob, method, now));
     if (raw) {
       const n = normalize(raw);
-      const exists = await env.DB.prepare(`SELECT 1 FROM aliases WHERE entity='kid' AND entity_id=? AND normalized=?`).bind(kidId, n).first();
-      if (!exists) { aliases++; stmts.push(env.DB.prepare(`INSERT OR IGNORE INTO aliases (entity, entity_id, raw_text, normalized, source, source_ref, probability, first_seen_at) VALUES ('kid',?,?,?,'sheet',?,?,?)`).bind(kidId, raw, n, `session:${sessionId}:${r.row_index}`, prob, now)); }
+      const exists = await env.DB.prepare(`SELECT 1 FROM aliases WHERE org_id=? AND entity='kid' AND entity_id=? AND normalized=?`).bind(orgId, kidId, n).first();
+      if (!exists) { aliases++; stmts.push(env.DB.prepare(`INSERT OR IGNORE INTO aliases (org_id, entity, entity_id, raw_text, normalized, source, source_ref, probability, first_seen_at) VALUES (?, 'kid',?,?,?,'sheet',?,?,?)`).bind(orgId, kidId, raw, n, `session:${sessionId}:${r.row_index}`, prob, now)); }
     }
   }
   if (stmts.length) await env.DB.batch(stmts);
   // Hours for the person who ran the session, deduped per mentor/date/site/program
   let hoursLogged = 0;
-  if (h.facilitator_mentor_id && h.program !== 'counseling') {
-    const key = `${h.facilitator_mentor_id}|${h.held_at}|${SITE_KEY[h.site] ?? h.site}|${h.program}`;
-    const prior = await env.DB.prepare(`SELECT id FROM hours WHERE dedupe_key=? AND superseded_by IS NULL ORDER BY id LIMIT 1`).bind(key).first<Row>();
-    await env.DB.prepare(`INSERT INTO hours (mentor_id, session_id, held_on, site, program, hours, reported_at, source, raw_text, dedupe_key, superseded_by, note) VALUES (?,?,?,?,?,?,?, 'sheet', NULL, ?, ?, ?)`)
-      .bind(h.facilitator_mentor_id, sessionId, h.held_at, h.site, h.program, h.program === 'workshop' ? 2.5 : 2.0, now, key, prior?.id ?? null, prior ? 'Reported twice, counted once' : null).run();
+  if (facId && h.program !== 'counseling') {
+    const key = `${facId}|${h.held_at}|${SITE_KEY[h.site] ?? h.site}|${h.program}`;
+    const prior = await env.DB.prepare(`SELECT id FROM hours WHERE org_id=? AND dedupe_key=? AND superseded_by IS NULL ORDER BY id LIMIT 1`).bind(orgId, key).first<Row>();
+    await env.DB.prepare(`INSERT INTO hours (org_id, mentor_id, session_id, held_on, site, program, hours, reported_at, source, raw_text, dedupe_key, superseded_by, note) VALUES (?,?,?,?,?,?,?,?, 'sheet', NULL, ?, ?, ?)`)
+      .bind(orgId, facId, sessionId, h.held_at, h.site, h.program, h.program === 'workshop' ? 2.5 : 2.0, now, key, prior?.id ?? null, prior ? 'Reported twice, counted once' : null).run();
     hoursLogged = prior ? 0 : h.program === 'workshop' ? 2.5 : 2.0;
   }
-  const fu = await refreshFollowups(env, [...new Set(kidIds)]);
-  await env.DB.prepare(`INSERT INTO activity (kind, text, bold, link, at) VALUES ('alias', ?, ?, ?, ?)`)
-    .bind(`Saved ${present + absent + unclear} lines from ${SITE_SHORT[h.site] ?? h.site}. Learned ${aliases} new spelling${aliases === 1 ? '' : 's'}.`, `${aliases} new spelling${aliases === 1 ? '' : 's'}`, `/report?ev=session:${sessionId}`, now).run();
+  const fu = await refreshFollowups(env, orgId, [...new Set(kidIds)]);
+  await env.DB.prepare(`INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, 'alias', ?, ?, ?, ?)`)
+    .bind(orgId, `Saved ${present + absent + unclear} lines from ${SITE_SHORT[h.site] ?? h.site}. Learned ${aliases} new spelling${aliases === 1 ? '' : 's'}.`, `${aliases} new spelling${aliases === 1 ? '' : 's'}`, `/report?ev=session:${sessionId}`, now).run();
   return { session_id: sessionId, attendance_written: present + absent + unclear, present, absent, unclear, aliases_learned: aliases, hours_logged: hoursLogged, new_kids: newKids, followups: { created: fu.created, updated: fu.updated }, ms: Date.now() - t0 };
 }
 
-export async function samples(env: Env) {
-  const rows = (await env.DB.prepare(`SELECT id, photo_sha256, status FROM sessions WHERE photo_sha256 IS NOT NULL`).all()).results as Row[];
+export async function samples(env: Env, orgId: number) {
+  const rows = (await env.DB.prepare(`SELECT id, photo_sha256, status FROM sessions WHERE org_id=? AND photo_sha256 IS NOT NULL`).bind(orgId).all()).results as Row[];
   return SAMPLES.map((s) => {
     const hit = rows.find((r) => r.photo_sha256 === s.photo_sha256 && r.status === 'confirmed');
     return { key: s.key, label: s.label, site: s.site, program: s.program, held_at: s.held_at, time: s.time, photo_url: s.photo_url, already_captured: !!hit, session_id: hit?.id ?? null, recommended: s.recommended && !hit };

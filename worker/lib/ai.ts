@@ -9,10 +9,10 @@ const PRICE = {
   neuron: 0.011 / 1000,     // Workers AI
 };
 
-export async function logAI(env: Env, kind: string, model: string, inTok: number, outTok: number, ms: number, cost: number, ok = true) {
+export async function logAI(env: Env, orgId: number, kind: string, model: string, inTok: number, outTok: number, ms: number, cost: number, ok = true) {
   try {
-    await env.DB.prepare('INSERT INTO ai_calls (kind, model, input_tokens, output_tokens, latency_ms, cost_usd, ok, created_at) VALUES (?,?,?,?,?,?,?,datetime(\'now\'))')
-      .bind(kind, model, inTok, outTok, ms, cost, ok ? 1 : 0).run();
+    await env.DB.prepare('INSERT INTO ai_calls (org_id, kind, model, input_tokens, output_tokens, latency_ms, cost_usd, ok, created_at) VALUES (?,?,?,?,?,?,?,?,datetime(\'now\'))')
+      .bind(orgId, kind, model, inTok, outTok, ms, cost, ok ? 1 : 0).run();
   } catch { /* logging never breaks a request */ }
 }
 
@@ -44,7 +44,7 @@ export type DecisionAnswer =
   | { type: 'choice'; name: string; choice: string; probabilities: { value: string; probability: number }[]; confidence: number }
   | { type: 'score'; name: string; score: number; probabilities: { value: number; label: string; probability: number }[]; confidence: number };
 
-export async function decide(env: Env, kind: string, data: unknown, questions: DecisionQuestion[], intro = '', imageUrl: string | null = null): Promise<Map<string, DecisionAnswer>> {
+export async function decide(env: Env, orgId: number, kind: string, data: unknown, questions: DecisionQuestion[], intro = '', imageUrl: string | null = null): Promise<Map<string, DecisionAnswer>> {
   const out = new Map<string, DecisionAnswer>();
   for (let i = 0; i < questions.length; i += 400) {
     const chunk = questions.slice(i, i + 400);
@@ -58,12 +58,12 @@ export async function decide(env: Env, kind: string, data: unknown, questions: D
     try {
       j = await openai(env, 'decisions', body, 30000, 'Decisions API');
     } catch (e) {
-      await logAI(env, kind, env.DECISIONS_MODEL, 0, 0, Date.now() - t0, 0, false);
+      await logAI(env, orgId, kind, env.DECISIONS_MODEL, 0, 0, Date.now() - t0, 0, false);
       throw e;
     }
     const ms = Date.now() - t0;
     const inTok = j.usage?.input_tokens ?? 0;
-    await logAI(env, kind, env.DECISIONS_MODEL, inTok, 0, ms, (inTok / 1e6) * PRICE.decisions_in);
+    await logAI(env, orgId, kind, env.DECISIONS_MODEL, inTok, 0, ms, (inTok / 1e6) * PRICE.decisions_in);
     for (const a of j.answers) out.set(a.name, a);
   }
   return out;
@@ -71,7 +71,7 @@ export async function decide(env: Env, kind: string, data: unknown, questions: D
 
 /* ---------------- OpenAI Responses API (drafting, structured JSON, vision fallback) ---------------- */
 type RespContent = { type: 'input_text'; text: string } | { type: 'input_image'; image_url: string };
-export async function respond(env: Env, kind: string, opts: { instructions: string; input: string | RespContent[]; schema?: { name: string; schema: object }; effort?: 'none' | 'low' | 'medium'; timeoutMs?: number; maxTokens?: number }): Promise<string> {
+export async function respond(env: Env, orgId: number, kind: string, opts: { instructions: string; input: string | RespContent[]; schema?: { name: string; schema: object }; effort?: 'none' | 'low' | 'medium'; timeoutMs?: number; maxTokens?: number }): Promise<string> {
   const t0 = Date.now();
   const body: Record<string, unknown> = {
     model: env.DRAFT_MODEL,
@@ -86,13 +86,13 @@ export async function respond(env: Env, kind: string, opts: { instructions: stri
   try {
     j = await openai<Resp>(env, 'responses', body, opts.timeoutMs ?? 45000, 'Responses API');
   } catch (e) {
-    await logAI(env, kind, env.DRAFT_MODEL, 0, 0, Date.now() - t0, 0, false);
+    await logAI(env, orgId, kind, env.DRAFT_MODEL, 0, 0, Date.now() - t0, 0, false);
     throw e;
   }
   const ms = Date.now() - t0;
   const text = j.output_text ?? (j.output || []).flatMap((o) => (o.type === 'message' ? o.content || [] : [])).filter((c) => c.type === 'output_text').map((c) => c.text || '').join('');
   const inTok = j.usage?.input_tokens ?? 0, outTok = j.usage?.output_tokens ?? 0;
-  await logAI(env, kind, env.DRAFT_MODEL, inTok, outTok, ms, (inTok / 1e6) * PRICE.draft_in + (outTok / 1e6) * PRICE.draft_out);
+  await logAI(env, orgId, kind, env.DRAFT_MODEL, inTok, outTok, ms, (inTok / 1e6) * PRICE.draft_in + (outTok / 1e6) * PRICE.draft_out);
   return text.trim();
 }
 
@@ -125,7 +125,7 @@ function parseJSONLoose(s: string): unknown {
 
 // primaryOnly: for sheets we hold a verified reading of, try only the primary model (bounded by primaryTimeoutMs);
 // the caller falls back to the verified reading instead of weaker models that can misread a known sheet.
-export async function readSheet(env: Env, image: ArrayBuffer, mime: string, opts: { primaryOnly?: boolean; primaryTimeoutMs?: number } = {}): Promise<{ read: SheetRead; model: string; ms: number; raw: string }> {
+export async function readSheet(env: Env, orgId: number, image: ArrayBuffer, mime: string, opts: { primaryOnly?: boolean; primaryTimeoutMs?: number } = {}): Promise<{ read: SheetRead; model: string; ms: number; raw: string }> {
   const dataUrl = `data:${mime};base64,${toBase64(image)}`;
   const errors: string[] = [];
   // 1) Workers AI: Mistral Small 3.1 (vision)
@@ -138,9 +138,9 @@ export async function readSheet(env: Env, image: ArrayBuffer, mime: string, opts
     const ms = Date.now() - t0;
     const raw = r.response ?? r.choices?.[0]?.message?.content ?? '';
     const read = SheetReadSchema.parse(parseJSONLoose(raw));
-    await logAI(env, 'vision', env.VISION_MODEL, r.usage?.prompt_tokens ?? 0, r.usage?.completion_tokens ?? 0, ms, (r.usage?.neurons ?? 60) * PRICE.neuron);
+    await logAI(env, orgId, 'vision', env.VISION_MODEL, r.usage?.prompt_tokens ?? 0, r.usage?.completion_tokens ?? 0, ms, (r.usage?.neurons ?? 60) * PRICE.neuron);
     return { read, model: env.VISION_MODEL, ms, raw };
-  } catch (e) { errors.push(`primary: ${(e as Error).message}`); await logAI(env, 'vision', env.VISION_MODEL, 0, 0, 0, 0, false); }
+  } catch (e) { errors.push(`primary: ${(e as Error).message}`); await logAI(env, orgId, 'vision', env.VISION_MODEL, 0, 0, 0, 0, false); }
   if (opts.primaryOnly) throw new Error(errors.join(' | '));
   // 2) Workers AI: Moondream 3.1
   try {
@@ -149,13 +149,13 @@ export async function readSheet(env: Env, image: ArrayBuffer, mime: string, opts
     const ms = Date.now() - t0;
     const raw = r.answer ?? '';
     const read = SheetReadSchema.parse(parseJSONLoose(raw));
-    await logAI(env, 'vision', env.VISION_FALLBACK_MODEL, 0, 0, ms, 0.0006);
+    await logAI(env, orgId, 'vision', env.VISION_FALLBACK_MODEL, 0, 0, ms, 0.0006);
     return { read, model: env.VISION_FALLBACK_MODEL, ms, raw };
   } catch (e) { errors.push(`fallback: ${(e as Error).message}`); }
   // 3) OpenAI vision
   try {
     const t0 = Date.now();
-    const raw = await respond(env, 'vision', { instructions: READ_PROMPT, input: [{ type: 'input_text', text: 'Read this sheet.' }, { type: 'input_image', image_url: dataUrl }], effort: 'low', timeoutMs: 40000 });
+    const raw = await respond(env, orgId, 'vision', { instructions: READ_PROMPT, input: [{ type: 'input_text', text: 'Read this sheet.' }, { type: 'input_image', image_url: dataUrl }], effort: 'low', timeoutMs: 40000 });
     const read = SheetReadSchema.parse(parseJSONLoose(raw));
     return { read, model: env.DRAFT_MODEL, ms: Date.now() - t0, raw };
   } catch (e) { errors.push(`openai: ${(e as Error).message}`); }

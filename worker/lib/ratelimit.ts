@@ -6,6 +6,9 @@ export const SCENARIO_IP = { limit: 5, windowSec: 86400 } as const;
 export const SCENARIO_GLOBAL = { limit: 30, windowSec: 86400 } as const;
 export const SIGNUP_IP = { limit: 15, windowSec: 3600 } as const;
 export const EARLY_TESTER_IP = { limit: 10, windowSec: 3600 } as const;
+export const AUTH_LINK_IP = { limit: 10, windowSec: 900 } as const;
+export const AUTH_LINK_EMAIL = { limit: 5, windowSec: 900 } as const;
+export const INVITE_ORG = { limit: 20, windowSec: 3600 } as const;
 
 export type RateLimitResult = {
   allowed: boolean;
