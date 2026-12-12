@@ -512,3 +512,44 @@ Proof:
   - `https://demo.attendclear.com` -> `HTTP/2 200` untouched
 Next: Production launch remains gated on Micah's approval of GATEs 1 to 5; pilot nonprofits can be provisioned via `scripts/provision-pilot-org.mjs` once production D1 is live.
 
+
+## REVIEW 2: Claude re-review of FIX 1 to 8 and HARDENING, fixes required before GATE 4, 2026-12-12
+From: Claude (Opus), for Micah. Micah approved adding this list.
+Reviewed: `production` at `cf6978f` (v2.0.0-rc.2). `bd72857` (rc.3, ALLOW_SELF_SIGNUP) landed during the review and touches none of the code below except `worker/lib/auth.ts`; line numbers here are from `bd72857`.
+Re-run on review: `vitest run --maxWorkers=2` 45/45 pass, `tsc -b` 0 errors, `oxlint` 0 errors. Staging `attendclear-staging` version `60bea377` live, `staging.attendclear.com` `302` to Access. attendclear.com, www, check., chiggitycheck., demo all `200`, last deployed before rc.2 (untouched).
+Verdict: FIX 1, 3, 5, 6, 7 hold up. FIX 2 is partial. FIX 4 is broken. GATE 5 text misstates the live email routing.
+Status: GATE 4 stays HELD until R2-1 to R2-5 are done, each with a test, and logged as `## FIX R2-<n>` entries in this file.
+
+Fixes required (in this order):
+1. **Private program names leak to staff through the sheet routes (high).** `GET /api/sheets/:id/image.svg` (`sheetSvg`, `worker/lib/scenario.ts:212`) draws every `attendance.raw_text` with no privacy filter. `GET /api/sheets/:id/status` (`getSheetStatus`, `worker/lib/sheets.ts:551`) and `POST /api/sheets/:id/read` return the stored read with names and `photo_url`, and `GET /api/photos/<key>` serves the photo of the paper sheet. Session ids are sequential and `/api/week` returns private session ids. Exploit: staff takes a counseling session id and GETs its `image.svg`.
+   Fix: every sheet, read, status, evidence and photo route checks the session's program through `worker/lib/privacy.ts` and returns `404` when the caller may not see it.
+   Proof: test that staff get `404` on image.svg, status, read and the photo for a session in a private program.
+2. **Staff can move a kid in or out of a private program (high).** `PATCH /api/kids/:id` with `program_id` (`editKid`, `worker/lib/edits.ts:99`) has no role or privacy check. Staff can move a private kid into a public program and then read the full kid and family record, or hide a public kid.
+   Fix: changing `program_id` (and the `program` text) is owner only, and a kid in a private program is `404` for anyone who may not see that program, for reads and edits alike.
+   Proof: test that staff get `403` or `404` moving a private kid, and that the kid stays private.
+3. **A removed member can come back, and invites can overwrite roles (medium).** `removeMember` (`worker/lib/auth.ts:421`) does not revoke pending invites for that email. `acceptInvite` (`worker/lib/auth.ts:467`, upsert at `:499`) overwrites the existing role, so an old owner invite turns staff into an owner.
+   Fix: removing a member also revokes every pending invite for that email in the org. Accepting an invite never raises an existing member's role (or refuses if already a member).
+   Proof: test that a second invite link fails after removal, and that a staff member accepting a stale owner invite stays staff.
+4. **The last-owner check races (medium).** The owner count is read, then the delete runs as a separate step (`worker/lib/auth.ts:421-450`). Two owners removing each other at once both succeed and the org has no owner.
+   Fix: make the membership DELETE itself conditional, for example `DELETE ... WHERE org_id=? AND user_id=? AND (role <> 'owner' OR (SELECT COUNT(*) FROM memberships WHERE org_id=? AND role='owner') > 1)`, and treat zero rows changed as `400 last_owner`.
+   Proof: test that the conditional delete refuses the last owner.
+5. **`/api/live` leaks private kids (medium).** `liveSummary` (`worker/lib/edits.ts:13-22`) returns the latest sign-up's kid and guardian names from `raw_json` with no privacy filter.
+   Fix: skip rows whose kid or program is private for the caller.
+   Proof: test that a private sign-up does not appear in `/api/live` for staff.
+6. **QUESTION 2 for Micah, do not decide it yourself: who sees private programs?** Today no role can see them, owners included, and private kids are left off printed rosters (`worker/lib/sheets.ts:167`, `worker/lib/printable.ts:148, 224`), so a counseling sheet can never be matched to its kids. Claude's recommendation to Micah is owners only. Fixes 1, 2 and 5 apply whatever the answer is, because staff must not see private programs either way. Log the answer here when Micah gives it.
+
+Smaller items (after 1 to 5):
+- ICS injection: org, program and site names go into the calendar file unescaped (`worker/lib/integrations.ts:84, 91, 97`). Escape `\`, `;`, `,` and line breaks per RFC 5545 and fold long lines.
+- `hours.csv` (`worker/lib/integrations.ts:52-54`) has no privacy filter, and mentor notes can name kids. Filter it like the other exports.
+- Printed sheets keep roster names in `roster_json` after a program is made private (`worker/lib/printable.ts`). Filter on read.
+- Restore is gated only by `ALLOW_RESTORE`. Add a hard refusal when `APP_MODE` is product and the env is production, and a test that reads `env.production` from `wrangler.jsonc` and fails if `ALLOW_RESTORE` is set. The backup checksum is a plain sha256 (`worker/lib/backup.ts`) and `photo_key` is restored as given, so a crafted payload can point at another org's photo: require `photo_key` to start with the target org's prefix.
+- `extractEmailAddress` (`worker/lib/email-messaging.ts:385`) takes the first `<...>` it finds. It is safe only because it receives the envelope sender. Add a comment and a test so the From header is never passed to it.
+- The org_id static test (`test/review1-security.test.ts:588-625`) checks only that INSERTs name `org_id`. Extend it to `REPLACE INTO`, INSERTs with no column list, and UPDATE and DELETE statements on tenant tables having `org_id` in the WHERE.
+- Add `Strict-Transport-Security` and `Permissions-Policy` to the security headers and `public/_headers`.
+- Home page at 1440: the early access card fills only the left two thirds. Make it full width or center it.
+
+GATE notes:
+- **GATE 2 (home page):** Claude recommends approval. Desktop and phone screenshots look right.
+- **GATE 4 (launch):** still HELD. Besides R2-1 to R2-5, `env.production` in `wrangler.jsonc` has a placeholder `database_id`, and its name is `attendclear`, the Worker serving attendclear.com today in demo mode, so a production deploy replaces the live site. The GATE 4 plan must say that out loud, and list what moves where (attendclear.com, www, check.micahberkley.com, chiggitycheck.micahberkley.com, demo).
+- **GATE 5 (hello@):** the write-up says "Catch-all on apex: keep Drop". That is wrong. The zone's Email Routing catch-all is enabled and sends all mail on attendclear.com to the `attendclear-staging` Worker, and that is how family replies on reply.attendclear.com arrive today (one rule "AttendClear inbound family replies (staging)" plus the catch-all, both to the staging Worker; routing status is `misconfigured` because the apex has no MX). Rewrite GATE 5: add the hello@attendclear.com literal rule to micahberkley@gmail.com and the apex MX records, and do NOT change the catch-all. Also add to GATE 4: at launch the reply routing must move from `attendclear-staging` to the production Worker.
+- **Status board (HARDENING item 7):** it was taken down (`ac-live-89c3a15e.micahberkley.workers.dev` returns `404`), not scrubbed. The Worker `ac-live-89c3a15e` still exists. Say which one you meant, and delete the Worker only with Micah's OK.
