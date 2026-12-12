@@ -37,7 +37,7 @@ These come from Micah's standing instructions. Breaking one is worse than shippi
 **Git**
 - `main` is what the live demo at attendclear.com runs. Do not commit feature work to `main`.
 - Do all milestone work on a long-lived branch named `production`, cut from `main`. Commit at least once per milestone, push the branch to `origin` (github.com/TheAIMogul/AttendClear) after each milestone.
-- Commit message style: `vX.Y.Z: <short summary>` (current version is v1.9.1; the production branch starts at v2.0.0-alpha.N, bump N per milestone). End every commit message with:
+- Commit message style: `vX.Y.Z: <short summary>` (current version is v1.9.2; the production branch starts at v2.0.0-alpha.N, bump N per milestone). End every commit message with:
   `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`
 - Never commit `.dev.vars`, keys, or anything under `reports/real-sheets/`. The untracked folders already in the repo (`reports/*` mockups, `tasks/`, `scripts/.shoot-week.mjs`) are Micah's; leave them untracked unless a milestone says otherwise.
 
@@ -124,7 +124,7 @@ Each milestone lists what to build and how to prove it is done. Do them in order
 The only milestone that touches `main` and the live demo, and the only production deploy you may make without a GATE, because it changes nothing a visitor sees.
 - On `main`: rate-limit `POST /api/demo/reset` (e.g. one reset per IP per 10 minutes, via Cloudflare rate limiting binding or a D1 counter) and `POST /api/scenarios` (e.g. 5 per IP per day plus a global daily cap). Add Turnstile to `/early-access` and `/signup` if it can be done invisibly; otherwise leave Turnstile for M7 and note it.
 - Never weaken the demo: the banner's Reset button must still work for a normal visitor.
-- Done when: build passes, the routes return 429 past the limit (show curl output), the demo still resets once, deployed with `npm run deploy`, live check of all four domains returns 200. Commit `v1.9.2: rate-limit the demo reset and dataset builder`.
+- Done when: build passes, the routes return 429 past the limit (show curl output), the demo still resets once, deployed with `npm run deploy`, live check of all four domains returns 200. Commit `v1.9.3: rate-limit the demo reset and dataset builder`.
 
 ### M1. Foundations: environments, tests, staging
 - Create the `production` branch from `main`.
