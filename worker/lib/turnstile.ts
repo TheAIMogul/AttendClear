@@ -1,5 +1,5 @@
-// M7: Cloudflare Turnstile server-side Siteverify (fail-closed when TURNSTILE_SECRET is configured).
-import { type Env, HttpError } from './util';
+// M7: Cloudflare Turnstile server-side Siteverify (fail-closed in product mode).
+import { type Env, HttpError, isDemo } from './util';
 
 const SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 
@@ -23,7 +23,10 @@ export async function verifyTurnstile(
   expectedAction: 'early_access' | 'family_signup' | 'signin_link',
 ): Promise<void> {
   const secret = env.TURNSTILE_SECRET?.trim();
-  if (!secret) return; // Local dev / unit tests without TURNSTILE_SECRET skip cleanly
+  if (!secret) {
+    if (isDemo(env)) return;
+    throw new HttpError(403, 'turnstile_failed', 'Please complete the quick security check and try again.');
+  }
 
   const cleanToken = typeof token === 'string' ? token.trim() : '';
   if (!cleanToken || cleanToken.length > 2048) {

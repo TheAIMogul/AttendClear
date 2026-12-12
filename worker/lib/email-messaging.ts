@@ -258,6 +258,22 @@ export async function processOutboundBatch(batch: MessageBatch<OutboundEmailJob>
   }
 }
 
+export async function lookupUnsubscribeToken(
+  env: Env,
+  token: string,
+): Promise<{ ok: boolean; orgName: string | null; alreadyUnsubscribed: boolean }> {
+  const clean = String(token || '').trim();
+  if (!clean) return { ok: false, orgName: null, alreadyUnsubscribed: false };
+  const row = await env.DB.prepare(
+    `SELECT f.id, f.org_id, f.email_unsubscribed_at, o.name AS org_name
+     FROM families f
+     JOIN organizations o ON o.id = f.org_id
+     WHERE f.unsubscribe_token = ?`,
+  ).bind(clean).first<{ id: number; org_id: number; email_unsubscribed_at: string | null; org_name: string }>();
+  if (!row) return { ok: false, orgName: null, alreadyUnsubscribed: false };
+  return { ok: true, orgName: row.org_name, alreadyUnsubscribed: !!row.email_unsubscribed_at };
+}
+
 export async function handleUnsubscribe(env: Env, token: string): Promise<{ ok: boolean; orgName: string | null }> {
   const clean = String(token || '').trim();
   if (!clean) return { ok: false, orgName: null };
@@ -272,6 +288,46 @@ export async function handleUnsubscribe(env: Env, token: string): Promise<{ ok: 
     `UPDATE families SET email_unsubscribed_at = COALESCE(email_unsubscribed_at, datetime('now')) WHERE id = ? AND org_id = ?`,
   ).bind(row.id, row.org_id).run();
   return { ok: true, orgName: row.org_name };
+}
+
+export function renderUnsubscribeConfirmHtml(
+  token: string,
+  ok: boolean,
+  orgName: string | null,
+  alreadyUnsubscribed: boolean,
+): string {
+  const safeOrg = escapeHtml(orgName || 'this organization');
+  const title = !ok
+    ? 'Link not recognized'
+    : alreadyUnsubscribed
+      ? 'You are already unsubscribed'
+      : 'Unsubscribe from emails';
+  const body = !ok
+    ? 'This unsubscribe link is not valid or has already been replaced.'
+    : alreadyUnsubscribed
+      ? `You are already unsubscribed from program emails from ${safeOrg}. If you change your mind later, let staff know at your next visit.`
+      : `Confirm below to stop receiving program emails from ${safeOrg}. You can ask staff to turn emails back on anytime.`;
+  const formHtml = ok && !alreadyUnsubscribed
+    ? `<form method="POST" action="/unsubscribe/${encodeURIComponent(token)}" style="margin-top:24px;">
+        <button type="submit" style="appearance:none;border:none;background:#111111;color:#ffffff;font-size:15px;font-weight:600;padding:13px 24px;border-radius:999px;cursor:pointer;">Unsubscribe from emails</button>
+      </form>`
+    : '';
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>${title} | AttendClear</title>
+  <style>*{box-sizing:border-box}</style>
+</head>
+<body style="margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#f6f7fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#111111;">
+  <main style="max-width:460px;width:100%;background:#ffffff;border:1px solid #e5e7eb;border-radius:20px;padding:32px;text-align:center;">
+    <h1 style="margin:0 0 12px;font-size:24px;font-weight:700;letter-spacing:-0.02em;">${title}</h1>
+    <p style="margin:0;font-size:15px;line-height:1.55;color:#4b5563;">${body}</p>
+    ${formHtml}
+  </main>
+</body>
+</html>`;
 }
 
 export function renderUnsubscribeHtml(ok: boolean, orgName: string | null): string {
@@ -322,6 +378,16 @@ export async function recordConsent(
   return (await familyDetail(env, orgId, familyId))!;
 }
 
+/** Extracts a bare, lowercased email address from either "Name <addr@domain>" or "addr@domain". */
+export function extractEmailAddress(raw: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const angle = s.match(/<([^<>\s]+@[^<>\s]+)>/);
+  if (angle) return angle[1].trim().toLowerCase();
+  const plain = s.match(/([^\s<>,"']+@[^\s<>,"']+)/);
+  return plain ? plain[1].trim().toLowerCase() : '';
+}
+
 /** Strips quoted email history so only the parent's new reply text is displayed. */
 export function stripQuotedReply(raw: string): string {
   const lines = String(raw || '').replace(/\r/g, '').split('\n');
@@ -342,19 +408,23 @@ export async function handleInboundEmail(message: ForwardableEmailMessage, env: 
   const raw = await new Response(message.raw).arrayBuffer();
   const parsed = await PostalMime.parse(raw);
 
-  // 1) Match tokenized recipient f-<token>@reply.attendclear.com
+  // 1) Require a valid tokenized recipient f-<token>@reply.attendclear.com
   const toAddr = String(message.to || '').trim();
   const tokenMatch = toAddr.match(/^f-([a-z0-9_-]+)@/i);
-  let route: { org_id: number; family_id: number; followup_id: number | null; message_id: number | null } | null = null;
-
-  if (tokenMatch) {
-    route = await env.DB.prepare(
+  const route = tokenMatch
+    ? await env.DB.prepare(
       `SELECT org_id, family_id, followup_id, message_id FROM email_reply_routes WHERE token = ?`,
-    ).bind(tokenMatch[1]).first();
+    ).bind(tokenMatch[1]).first<{ org_id: number; family_id: number; followup_id: number | null; message_id: number | null }>()
+    : null;
+
+  if (!route) {
+    message.setReject('Unknown recipient');
+    return;
   }
 
-  // 2) Fallback: match In-Reply-To or References against messages.provider_message_id
-  if (!route) {
+  // 2) If token route has no followup_id, resolve via In-Reply-To/References strictly scoped to route.org_id
+  let resolvedFollowupId = route.followup_id;
+  if (!resolvedFollowupId) {
     const refs = [parsed.inReplyTo, parsed.references]
       .filter(Boolean)
       .join(' ')
@@ -363,18 +433,13 @@ export async function handleInboundEmail(message: ForwardableEmailMessage, env: 
       .filter(Boolean);
     for (const refId of refs) {
       const hit = await env.DB.prepare(
-        `SELECT org_id, family_id, followup_id, id AS message_id FROM messages WHERE provider_message_id = ? OR provider_message_id = ? LIMIT 1`,
-      ).bind(refId, `<${refId}>`).first<{ org_id: number; family_id: number; followup_id: number | null; message_id: number }>();
-      if (hit) {
-        route = hit;
+        `SELECT followup_id FROM messages WHERE org_id = ? AND family_id = ? AND (provider_message_id = ? OR provider_message_id = ?) LIMIT 1`,
+      ).bind(route.org_id, route.family_id, refId, `<${refId}>`).first<{ followup_id: number | null }>();
+      if (hit?.followup_id) {
+        resolvedFollowupId = hit.followup_id;
         break;
       }
     }
-  }
-
-  if (!route) {
-    message.setReject('Unknown recipient');
-    return;
   }
 
   const org = await getOrg(env, route.org_id);
@@ -382,31 +447,53 @@ export async function handleInboundEmail(message: ForwardableEmailMessage, env: 
   const textRaw = parsed.text || (parsed.html ? parsed.html.replace(/<[^>]+>/g, ' ') : '');
   const cleanBody = stripQuotedReply(textRaw).slice(0, 4000) || '(Empty reply)';
 
-  const fuRow = route.followup_id
+  // 3) Verify sender matches the family's email address on file
+  const famRow = await env.DB.prepare(
+    `SELECT email, primary_contact_name FROM families WHERE id = ? AND org_id = ?`,
+  ).bind(route.family_id, route.org_id).first<{ email: string | null; primary_contact_name: string | null }>();
+  const senderEmail = extractEmailAddress(message.from);
+  const expectedEmail = extractEmailAddress(famRow?.email || '');
+  const verified = senderEmail !== '' && expectedEmail !== '' && senderEmail === expectedEmail;
+
+  const fuRow = resolvedFollowupId
     ? await env.DB.prepare(
       `SELECT fu.id, fu.kid_id, k.first_name, f.primary_contact_name
        FROM followups fu
        JOIN kids k ON k.id=fu.kid_id AND k.org_id=fu.org_id
        JOIN families f ON f.id=fu.family_id AND f.org_id=fu.org_id
        WHERE fu.id=? AND fu.org_id=?`,
-    ).bind(route.followup_id, route.org_id).first<Row>()
+    ).bind(resolvedFollowupId, route.org_id).first<Row>()
     : null;
 
+  const msgStatus = verified ? 'received' : 'unverified';
   const msgIns = await env.DB.prepare(
     `INSERT INTO messages (org_id, followup_id, family_id, channel, direction, to_email, subject, body, provider, provider_message_id, status, created_at, updated_at)
-     VALUES (?, ?, ?, 'email', 'in', ?, ?, ?, 'cloudflare_email_routing', ?, 'received', ?, ?)`,
+     VALUES (?, ?, ?, 'email', 'in', ?, ?, ?, 'cloudflare_email_routing', ?, ?, ?, ?)`,
   ).bind(
     route.org_id,
-    route.followup_id,
+    resolvedFollowupId,
     route.family_id,
     message.from,
     parsed.subject || null,
     cleanBody,
     parsed.messageId || null,
+    msgStatus,
     now,
     now,
   ).run();
   const inboundMsgId = Number(msgIns.meta.last_row_id);
+
+  if (!verified) {
+    await env.DB.prepare(
+      `INSERT INTO message_events (org_id, message_id, status, payload, at) VALUES (?, ?, 'unverified', ?, ?)`,
+    ).bind(
+      route.org_id,
+      inboundMsgId,
+      JSON.stringify({ from: message.from, expected: expectedEmail || null, verified: false, subject: parsed.subject || null }),
+      now,
+    ).run();
+    return;
+  }
 
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
@@ -414,14 +501,14 @@ export async function handleInboundEmail(message: ForwardableEmailMessage, env: 
     ).bind(route.org_id, inboundMsgId, JSON.stringify({ from: message.from, subject: parsed.subject || null }), now),
     env.DB.prepare(
       `INSERT INTO contacts (org_id, family_id, kid_id, followup_id, kind, body, happened_at) VALUES (?, ?, ?, ?, 'reply', ?, ?)`,
-    ).bind(route.org_id, route.family_id, fuRow?.kid_id ?? null, route.followup_id, cleanBody, now),
+    ).bind(route.org_id, route.family_id, fuRow?.kid_id ?? null, resolvedFollowupId, cleanBody, now),
   ];
 
-  if (route.followup_id) {
+  if (resolvedFollowupId) {
     stmts.push(
       env.DB.prepare(
         `UPDATE followups SET status='replied', replied_at=?, updated_at=? WHERE id=? AND org_id=?`,
-      ).bind(now, now, route.followup_id, route.org_id),
+      ).bind(now, now, resolvedFollowupId, route.org_id),
     );
   }
   const who = fuRow?.primary_contact_name ? String(fuRow.primary_contact_name).split(' ')[0] : message.from;
@@ -429,7 +516,7 @@ export async function handleInboundEmail(message: ForwardableEmailMessage, env: 
   stmts.push(
     env.DB.prepare(
       `INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, 'reply', ?, 'replied', ?, ?)`,
-    ).bind(route.org_id, `${who} replied by email${about}`, route.followup_id ? `/calls/${route.followup_id}` : `/people/families/${route.family_id}`, now),
+    ).bind(route.org_id, `${who} replied by email${about}`, resolvedFollowupId ? `/calls/${resolvedFollowupId}` : `/people/families/${route.family_id}`, now),
   );
 
   await env.DB.batch(stmts);

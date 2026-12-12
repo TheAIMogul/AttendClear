@@ -13,13 +13,19 @@ async function callProduct(
   path: string,
   opts: { method?: string; body?: unknown; cookie?: string; envOverride?: Partial<Env> } = {},
 ) {
+  const method = (opts.method || 'GET').toUpperCase();
   const headers = new Headers();
-  if (opts.body !== undefined) headers.set('Content-Type', 'application/json');
+  let payload = opts.body;
+  if (path.startsWith('/api/') && method !== 'GET' && method !== 'HEAD') {
+    headers.set('Origin', 'https://staging.attendclear.com');
+    if (payload === undefined && method !== 'DELETE') payload = {};
+  }
+  if (payload !== undefined) headers.set('Content-Type', 'application/json');
   if (opts.cookie) headers.set('Cookie', `${SESSION_COOKIE}=${opts.cookie}`);
   const req = new Request(`https://staging.attendclear.com${path}`, {
-    method: opts.method || 'GET',
+    method,
     headers,
-    ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const ctx = createExecutionContext();
   const res = await worker.fetch(req, { ...baseEnv, APP_MODE: 'product', ...opts.envOverride } as Env, ctx);
@@ -206,16 +212,25 @@ describe('M6 email messaging: Queues, Email Service, unsubscribe, consent, and i
     const famRow = await baseEnv.DB.prepare(`SELECT unsubscribe_token FROM families WHERE id=?`).bind(familyId).first<{ unsubscribe_token: string }>();
     const token = famRow!.unsubscribe_token;
 
+    // Human GET /unsubscribe/:token renders confirmation page WITHOUT mutating consent
+    const getConfirm = await callProduct(`/unsubscribe/${token}`);
+    expect(getConfirm.status).toBe(200);
+    const confirmHtml = await getConfirm.text();
+    expect(confirmHtml).toContain('Unsubscribe from emails');
+    expect(confirmHtml).toContain(`action="/unsubscribe/${token}"`);
+    const beforePost = await baseEnv.DB.prepare(`SELECT email_unsubscribed_at FROM families WHERE id=?`).bind(familyId).first<{ email_unsubscribed_at: string | null }>();
+    expect(beforePost?.email_unsubscribed_at).toBeNull();
+
     // RFC 8058 one-click POST /unsubscribe/:token (no auth required!)
     const postUnsub = await callProduct(`/unsubscribe/${token}`, { method: 'POST' });
     expect(postUnsub.status).toBe(200);
     expect(await postUnsub.json()).toEqual({ ok: true });
 
-    // Human GET /unsubscribe/:token returns clean HTML confirmation (idempotent, no auth)
+    // Human GET /unsubscribe/:token after POST shows already unsubscribed (idempotent, no auth)
     const getUnsub = await callProduct(`/unsubscribe/${token}`);
     expect(getUnsub.status).toBe(200);
     const html = await getUnsub.text();
-    expect(html).toContain('You are unsubscribed');
+    expect(html).toContain('You are already unsubscribed');
     expect(html).toContain('Sunrise Youth');
 
     // Queued job now sees family unsubscribed -> marks 'suppressed', acks, NEVER calls EMAIL.send!

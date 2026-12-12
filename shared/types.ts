@@ -19,7 +19,7 @@ export interface Fact {
   source: string;       // "3 sheets", "since Jul 15", "sign-up form"
 }
 
-export interface MessageEvent { status: 'queued' | 'sent' | 'delivered' | 'read' | 'failed' | 'received' | 'bounced' | 'suppressed'; at: string }
+export interface MessageEvent { status: 'queued' | 'sent' | 'delivered' | 'read' | 'failed' | 'received' | 'bounced' | 'suppressed' | 'unverified'; at: string }
 export interface ChannelMessage {
   id: number; direction: 'out' | 'in'; channel: 'whatsapp' | 'sms' | 'email'; body: string;
   to_email?: string | null; subject?: string | null; error_code?: string | null; error_message?: string | null;

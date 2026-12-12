@@ -4,6 +4,7 @@ import type { EditResponse, Lang, LiveSummary, Mark, Ripple, Severity } from '..
 import { refreshFollowups } from './followups';
 import { getOrg } from './org';
 import { currentQuarter } from './periods';
+import { notPrivateKidSql } from './privacy';
 import { type Env, HttpError, isDemo, normalize, nowISO, shortSite, todayISO, LANG_NAME } from './util';
 import { report } from './views';
 
@@ -11,7 +12,7 @@ type Row = Record<string, any>;
 
 export async function liveSummary(env: Env, orgId: number): Promise<LiveSummary> {
   const org = await getOrg(env, orgId);
-  const c = (await env.DB.prepare(`SELECT SUM(status='open' AND severity IN ('call','urgent')) open, SUM(status='open' AND severity='urgent') urgent, SUM(status='open' AND severity='watch') watch FROM followups WHERE org_id=?`).bind(orgId).first()) as Row;
+  const c = (await env.DB.prepare(`SELECT SUM(fu.status='open' AND fu.severity IN ('call','urgent')) open, SUM(fu.status='open' AND fu.severity='urgent') urgent, SUM(fu.status='open' AND fu.severity='watch') watch FROM followups fu JOIN kids k ON k.id=fu.kid_id AND k.org_id=fu.org_id WHERE fu.org_id=? AND ${notPrivateKidSql('k')}`).bind(orgId).first()) as Row;
   const r = await report(env, orgId);
   const al = (await env.DB.prepare(`SELECT COUNT(*) n FROM aliases WHERE org_id=? AND source!='record'`).bind(orgId).first()) as Row;
   const sc = (await env.DB.prepare(`SELECT COUNT(*) n FROM signups WHERE org_id=?`).bind(orgId).first()) as Row;
@@ -154,7 +155,7 @@ export async function editFamily(env: Env, orgId: number, familyId: number, body
   if (!f) throw new HttpError(404, 'no_family', 'No such family.');
   if (body.language && !['en', 'es', 'ht'].includes(String(body.language))) throw new HttpError(400, 'language', 'Language must be en, es or ht.');
   const before = await liveSummary(env, orgId);
-  const kids = ((await env.DB.prepare(`SELECT id FROM kids WHERE org_id=? AND family_id=? AND program!='counseling'`).bind(orgId, familyId).all()).results as Row[]).map((r) => r.id);
+  const kids = ((await env.DB.prepare(`SELECT k.id FROM kids k WHERE k.org_id=? AND k.family_id=? AND ${notPrivateKidSql('k')}`).bind(orgId, familyId).all()).results as Row[]).map((r) => r.id);
   const kb = new Map<number, Awaited<ReturnType<typeof kidSnapshot>>>();
   for (const id of kids) kb.set(id, await kidSnapshot(env, orgId, id, q.start, q.end));
   const now = nowISO(env, org.time_zone);

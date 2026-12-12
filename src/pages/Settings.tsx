@@ -1,12 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
-import type { OrgBackupItem, OrgSettingsResponse, ProgramItem, SiteItem } from '../../shared/types'
+import type { OrgBackupItem, OrgSettingsResponse, ProgramItem, SiteItem, TeamMember } from '../../shared/types'
 import { api, errMsg } from '../api'
 import { useApp } from '../components/AppContext'
 import { ErrorState, Icon, ShimmerCard } from '../components/ui'
 import { fmtWhen } from '../format'
 import { IS_DEMO } from '../mode'
 import { MONTHS, TIME_ZONES } from './Setup'
+
+const ROLE_LABEL: Record<string, string> = { owner: 'Owner', staff: 'Staff', mentor: 'Mentor' }
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -15,7 +17,7 @@ function formatBytes(bytes: number): string {
 }
 
 export default function Settings() {
-  const { refreshAuth, toast, today } = useApp()
+  const { auth, refreshAuth, toast, today } = useApp()
 
   const [data, setData] = useState<OrgSettingsResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -52,6 +54,12 @@ export default function Settings() {
   const [backupBusy, setBackupBusy] = useState(false)
   const [backupErr, setBackupErr] = useState<string | null>(null)
 
+  // Team members (product mode)
+  const [members, setMembers] = useState<TeamMember[] | null>(null)
+  const [confirmRemoveId, setConfirmRemoveId] = useState<number | null>(null)
+  const [removingId, setRemovingId] = useState<number | null>(null)
+  const [memberErr, setMemberErr] = useState<string | null>(null)
+
   useEffect(() => {
     document.title = 'Settings · AttendClear'
   }, [])
@@ -66,6 +74,16 @@ export default function Settings() {
     }
   }
 
+  const loadTeam = async () => {
+    if (IS_DEMO) return
+    try {
+      const t = await api.team()
+      setMembers(t.members)
+    } catch {
+      setMembers([])
+    }
+  }
+
   const load = async () => {
     setLoading(true)
     setLoadErr(null)
@@ -76,8 +94,9 @@ export default function Settings() {
       setTimeZone(res.org.time_zone || 'America/New_York')
       setFiscalMonth(res.org.fiscal_year_start_month || 7)
       setOfficePhone(res.org.office_phone || '')
-      if (!IS_DEMO && res.role === 'owner') {
-        void loadBackups()
+      if (!IS_DEMO) {
+        void loadTeam()
+        if (res.role === 'owner') void loadBackups()
       }
     } catch (err) {
       setLoadErr(err)
@@ -101,6 +120,25 @@ export default function Settings() {
       setBackupErr(errMsg(err))
     } finally {
       setBackupBusy(false)
+    }
+  }
+
+  const removeTeamMember = async (userId: number) => {
+    setRemovingId(userId)
+    setMemberErr(null)
+    try {
+      await api.removeMember(userId)
+      setConfirmRemoveId(null)
+      if (auth.status === 'signed_in' && auth.user?.id === userId) {
+        await refreshAuth()
+        return
+      }
+      toast('Team member removed and signed out.')
+      await loadTeam()
+    } catch (err) {
+      setMemberErr(errMsg(err))
+    } finally {
+      setRemovingId(null)
     }
   }
 
@@ -287,7 +325,7 @@ export default function Settings() {
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <Link className="btn ghost sm" to="/people/import"><Icon name="upload" />Import CSV</Link>
+          {(IS_DEMO || isOwner) && <Link className="btn ghost sm" to="/people/import"><Icon name="upload" />Import CSV</Link>}
           <Link className="btn dark sm" to="/team"><Icon name="people" />Team and invites</Link>
         </div>
       </div>
@@ -588,14 +626,74 @@ export default function Settings() {
           </section>
         )}
 
-        <section className="card s12">
+        <section className="card white s12">
           <div className="head">
             <div>
               <div className="title" style={{ fontSize: 19 }}>Team and invites</div>
-              <div className="sub" style={{ marginTop: 2 }}>Add staff members or manage pending email invitations.</div>
+              <div className="sub" style={{ marginTop: 2 }}>Manage staff access, remove departed members, or send new invitations.</div>
             </div>
             <Link className="btn ghost sm" to="/team">Open team settings</Link>
           </div>
+          {!IS_DEMO && (
+            <div style={{ marginTop: 14 }}>
+              {memberErr && <div className="notice bad" role="alert" style={{ marginBottom: 10 }}>{memberErr}</div>}
+              {members === null ? (
+                <div className="sub" style={{ padding: '8px 0' }}>Loading team members…</div>
+              ) : members.length === 0 ? (
+                <div className="sub" style={{ padding: '8px 0' }}>No team members found.</div>
+              ) : (() => {
+                const ownerCount = members.filter((m) => m.role === 'owner').length
+                const myUserId = auth.status === 'signed_in' ? auth.user?.id : null
+                return members.map((m) => {
+                  const isLastOwner = m.role === 'owner' && ownerCount <= 1
+                  const canRemove = isOwner && !isLastOwner
+                  const confirming = confirmRemoveId === m.id
+                  return (
+                    <div key={m.id} className="setting-row" style={{ gap: 12 }}>
+                      <div>
+                        <b>
+                          {m.name || m.email}
+                          {myUserId === m.id && <span className="sub" style={{ fontWeight: 400, marginLeft: 6 }}>(You)</span>}
+                        </b>
+                        {m.name && <div className="sub" style={{ fontSize: 13 }}>{m.email}</div>}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        <span className="pill ghost">{ROLE_LABEL[m.role] ?? m.role}</span>
+                        {canRemove && (confirming ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn dark sm"
+                              disabled={removingId === m.id}
+                              onClick={() => void removeTeamMember(m.id)}
+                            >
+                              {removingId === m.id ? 'Removing…' : 'Confirm remove'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn ghost sm"
+                              disabled={removingId === m.id}
+                              onClick={() => setConfirmRemoveId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            onClick={() => setConfirmRemoveId(m.id)}
+                          >
+                            Remove
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                })
+              })()}
+            </div>
+          )}
         </section>
       </div>
     </>

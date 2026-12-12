@@ -400,6 +400,38 @@ export async function revokeInvite(env: Env, auth: AuthContext, inviteId: number
   return { ok: true };
 }
 
+export async function removeMember(env: Env, auth: AuthContext, targetUserId: number): Promise<{ ok: true }> {
+  if (auth.role !== 'owner') {
+    throw new HttpError(403, 'forbidden', 'Only organization owners can remove team members.');
+  }
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    throw new HttpError(404, 'no_member', 'That team member does not exist.');
+  }
+  const target = await env.DB.prepare(
+    `SELECT m.user_id, m.role, u.email
+     FROM memberships m JOIN users u ON u.id = m.user_id
+     WHERE m.org_id = ? AND m.user_id = ?`,
+  ).bind(auth.orgId, targetUserId).first<{ user_id: number; role: Role; email: string }>();
+  if (!target) {
+    throw new HttpError(404, 'no_member', 'That team member does not exist.');
+  }
+  if (target.role === 'owner') {
+    const owners = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM memberships WHERE org_id = ? AND role = 'owner'`,
+    ).bind(auth.orgId).first<{ n: number }>();
+    if ((owners?.n ?? 0) <= 1) {
+      throw new HttpError(400, 'last_owner', 'You cannot remove the last owner of an organization.');
+    }
+  }
+  const now = nowSec();
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM memberships WHERE org_id = ? AND user_id = ?`).bind(auth.orgId, targetUserId),
+    env.DB.prepare(`UPDATE sessions_auth SET revoked_at = ? WHERE org_id = ? AND user_id = ? AND revoked_at IS NULL`).bind(now, auth.orgId, targetUserId),
+    env.DB.prepare(`UPDATE login_tokens SET used_at = ? WHERE org_id = ? AND email = (SELECT email FROM users WHERE id = ?) AND used_at IS NULL`).bind(now, auth.orgId, targetUserId),
+  ]);
+  return { ok: true };
+}
+
 export async function previewInvite(env: Env, rawToken: string): Promise<InvitePreviewResponse> {
   const token = String(rawToken || '').trim();
   if (!token) return { valid: false };

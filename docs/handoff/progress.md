@@ -377,3 +377,115 @@ GATE notes from this review:
 - QUESTION 1: use a Cloudflare token scoped to AttendClear's Workers, D1, R2 and Queues only, not the account-wide token.
 
 Next: build agent starts FIX 1.
+
+## FIX 1: Cross-subdomain CSRF, Content-Type enforcement, magic-byte photo validation, and safe photo serving, DONE, 2026-12-12
+Built:
+- Product-mode CSRF guard in `worker/index.ts` (`isSameOriginRequest`) running before auth and route handlers on every `POST`, `PUT`, `PATCH`, and `DELETE` under `/api/*`: requires `Origin` to match `new URL(c.req.url).origin` exactly, or `Sec-Fetch-Site: same-origin` when `Origin` is absent; otherwise returns `403` `csrf_blocked`.
+- Product-mode strict `Content-Type` enforcement in `worker/index.ts`: `/api/sheets/upload` requires `multipart/form-data`, all other `POST`/`PUT`/`PATCH` routes under `/api/*` require `application/json`, `DELETE` allows absent or `application/json`, otherwise returns `415` `unsupported_media_type` (with removed `/api/import` exempted so it returns `404`).
+- Magic-byte photo validation in `worker/lib/sheets.ts` (`detectImageMime`) for both `demo` and `product` modes: accepts only real JPEG (`FF D8 FF`), PNG (`89 50 4E 47 0D 0A 1A 0A`), or HEIC/HEIF (`ftyp` + HEIC brand, `length >= 12`); rejects HTML/scripts with `400` `invalid_photo`; stores ONLY the detected MIME type and matching `.jpg`/`.png`/`.heic` extension in R2 (never client `file.type`).
+- Hardened `GET /api/photos/*` in `worker/index.ts` (both modes): allowlists `image/jpeg`, `image/png`, `image/heic` (returns `415` for any non-image R2 object) and always serves `X-Content-Type-Options: nosniff` and `Content-Disposition: inline`.
+Proof:
+- `test/review1-security.test.ts` (`FIX 1`): verifies `POST /api/invites` returns `403 csrf_blocked` for `Origin: https://demo.attendclear.com`, `https://evil.example`, `null`, `Sec-Fetch-Site: same-site`, and missing `Origin`; `415 unsupported_media_type` for `Content-Type: text/plain`; `400 invalid_photo` for HTML uploads disguised as `image/jpeg` in both product and demo modes; PNG disguised as `text/html` stored and served as `image/png` with `X-Content-Type-Options: nosniff` and `Content-Disposition: inline`; non-image R2 object rejected with `415`.
+
+## FIX 2: Owner-only team member removal with immediate session revocation, DONE, 2026-12-12
+Built:
+- Added `removeMember` in `worker/lib/auth.ts` mounted at `DELETE /api/members/:userId` in `worker/index.ts` (product mode): owner-only (`403` for staff), org-scoped (`404` if not in org), blocks removing the last owner (`400 last_owner`), and atomically in `DB.batch` deletes the `memberships` row, revokes all active `sessions_auth` rows for `(org_id, user_id)`, and marks pending `login_tokens` for that user in the org as used.
+- Added `api.removeMember` in `src/api.ts` and owner-only member list + `Remove` action with inline confirmation (`Confirm remove` / `Cancel`, hidden for the last owner) in both `src/pages/Settings.tsx` and `src/pages/Team.tsx`.
+Proof:
+- `test/review1-security.test.ts` (`FIX 2`): owner removes staff member -> `200`, removed staff member's immediate next request to `/api/week` returns `401` and `/api/auth/me` returns `{ authenticated: false }`; staff attempt returns `403`; removing last owner returns `400 last_owner`; cross-org user removal returns `404`.
+
+## FIX 3: Safe top-level wrangler.jsonc and explicit --env on every deploy script and CI job, DONE, 2026-12-12
+Built:
+- Renamed top-level Worker in `wrangler.jsonc` from `attendclear` to `attendclear-local`, set `workers_dev: false` with no `routes`, removed top-level `send_email` and `queues` bindings, and renamed top-level workflow to `attendclear-sheet-read-local`.
+- Updated `package.json`: `deploy` now exits `1` refusing bare deploys; `build:production`, `deploy:demo`, `deploy:staging`, and `deploy:production` all pass explicit `--env <env>`. Updated `.github/workflows/ci.yml` staging deploy step to run `npm run build:staging && npx wrangler deploy --env staging`. Regenerated `worker-configuration.d.ts` via `npm run cf-typegen`.
+Proof (`wrangler deploy --dry-run` for bare, `demo`, `staging`, `production`):
+- Bare (`npm run build && npx wrangler deploy --dry-run`):
+  - Redirected config `dist/attendclear_local/wrangler.json`: `name: "attendclear-local"`, `workers_dev: false`, `routes: null`, `send_email: []`, `queues: { producers: [], consumers: [] }`.
+  - Bindings: `SHEET_READ_WORKFLOW`, `DB (chiggitycheck)`, `PHOTOS (chiggitycheck-photos)`, `AI`, `ASSETS`, `APP_MODE ("demo")`. Zero `EMAIL`, zero `OUTBOUND_QUEUE`, zero `ALLOW_RESTORE`.
+- `demo` (`npm run build:demo && npx wrangler deploy --env demo --dry-run`):
+  - Redirected config: `name: "attendclear-demo"`, `workers_dev: true`, `routes: [{ pattern: "demo.attendclear.com", custom_domain: true }]`, `send_email: []`, `queues: { producers: [], consumers: [] }`.
+  - Bindings: `SHEET_READ_WORKFLOW`, `DB (chiggitycheck)`, `PHOTOS (chiggitycheck-photos)`, `AI`, `ASSETS`, `APP_MODE ("demo")`. Total Upload: `1757.27 KiB / gzip: 454.30 KiB`.
+- `staging` (`npm run build:staging && npx wrangler deploy --env staging --dry-run`):
+  - Redirected config: `name: "attendclear-staging"`, `workers_dev: false`, `routes: [{ pattern: "staging.attendclear.com", custom_domain: true }]`, `send_email: [{ name: "EMAIL" }]`, `queues: attendclear-outbound-staging` (+ DLQ).
+  - Bindings: `SHEET_READ_WORKFLOW`, `EMAIL`, `OUTBOUND_QUEUE (attendclear-outbound-staging)`, `DB (attendclear-staging)`, `PHOTOS (attendclear-staging-photos)`, `AI`, `ASSETS`, `APP_MODE ("product")`, `ALLOW_RESTORE ("true")`. Total Upload: `1757.27 KiB / gzip: 454.30 KiB`.
+- `production` (`npm run build:production && npx wrangler deploy --env production --dry-run`):
+  - Redirected config: `name: "attendclear"`, `workers_dev: false`, `routes: null`, `send_email: [{ name: "EMAIL" }]`, `queues: attendclear-outbound-prod` (+ DLQ).
+  - Bindings: `SHEET_READ_WORKFLOW`, `EMAIL`, `OUTBOUND_QUEUE (attendclear-outbound-prod)`, `DB (attendclear-prod)`, `PHOTOS (attendclear-photos)`, `AI`, `ASSETS`, `APP_MODE ("product")` (NO `ALLOW_RESTORE`). Total Upload: `1757.27 KiB / gzip: 454.30 KiB`.
+
+## FIX 4: Enforce programs.is_private everywhere names leave the server, DONE, 2026-12-12
+Built:
+- Created `worker/lib/privacy.ts` with canonical SQL predicates (`notPrivateKidSql`, `notPrivateSessionSql`, `notPrivateOnlyFamilySql`) and async helpers (`privateProgramKeys`, `isProgramPrivate`) checking `programs.is_private = 1` scoped by `org_id` via `program_id = _p.id` or case-insensitive slug/name match.
+- Replaced every hardcoded `program != 'counseling'` check and closed every leak across `worker/lib/views.ts` (`kidList`, `kidDetail`, `familyList`, `familyDetail`, `search`, `mentorList`, `followupItems`, `signupList`, `week`, `report`, `evidence`), `worker/index.ts` (`/api/report/evidence/session:<id>`, `/api/calls` counts, `/api/about`, `scheduled()`), `worker/lib/integrations.ts` (`tracker.csv`, `audience.csv`, `messages.csv`, `calendar.ics`), `worker/lib/sheets.ts`, `worker/lib/printable.ts`, `worker/lib/signups.ts`, `worker/lib/edits.ts`, `worker/lib/followups.ts`, and `worker/lib/scenario.ts`.
+Proof:
+- `test/review1-security.test.ts` (`FIX 4`): creates a private program named `"Counseling"` (`is_private = 1`) with kid `"Secret Child"` (private-only family `"Shadow"` / `"Hidden Parent"`), confirmed session, attendance, followup, and message; verifies `404` on `/api/kids/:id` and `/api/families/:id`, zero leakage across all 16 list/search/calls/roster/evidence/CSV/ICS endpoints, aggregate-only redaction on `/api/report/evidence/session:<id>`, and `locked: true` on `GET /api/report`.
+
+## FIX 5: Verify inbound family reply sender and scope In-Reply-To to token org, DONE, 2026-12-12
+Built:
+- Updated `worker/lib/email-messaging.ts` (`extractEmailAddress`, `handleInboundEmail`): requires a valid `f-<token>@...` match in `email_reply_routes` (immediately rejecting unknown recipients without cross-org `messages` lookup); scopes any `In-Reply-To`/`References` thread fallback strictly to `route.org_id`; compares normalized `message.from` against the family's `email` on file.
+- Unverified senders are stored in `messages` and `message_events` with `status = 'unverified'` (`'unverified'` added to `MessageEvent['status']` in `shared/types.ts` and `src/pages/Calls.tsx`), leaving `followups.status` open/sent and writing no `contacts` row.
+Proof:
+- `test/review1-security.test.ts` (`FIX 5`) + `test/email-messaging.test.ts`: reply to valid token from a different address stores `status = 'unverified'`, leaves `followups.status = 'sent'`, writes 0 `contacts` rows; cross-org `In-Reply-To` without a valid org token calls `message.setReject('Unknown recipient')`; verified family sender marks `replied` normally.
+
+## FIX 6: CSV formula injection neutralization across all exports, DONE, 2026-12-12
+Built:
+- Exported `csvCell` in `worker/lib/integrations.ts` prefixing any cell matching `/^[=+\-@\t\r]/` with a single quote (`'`) before RFC 4180 CSV quoting, used across all CSV exports (`tracker.csv`, `hours.csv`, `messages.csv`, `audience.csv`).
+Proof:
+- `test/review1-security.test.ts` (`FIX 6`): unit tests `csvCell` for `=`, `+`, `-`, `@`, `\t`, `\r` and integration tests `/api/export/messages.csv` and `/api/export/audience.csv` with `=CMD|'/C calc'!A0`, `=HYPERLINK(...)`, and `+Bad Guardian`.
+
+## FIX 7: Unsubscribe strictly on POST (read-only GET confirmation page), DONE, 2026-12-12
+Built:
+- Added read-only `lookupUnsubscribeToken` and `renderUnsubscribeConfirmHtml` in `worker/lib/email-messaging.ts`, rendering a clean one-button `<form method="POST" action="/unsubscribe/:token">` page on `GET /unsubscribe/:token` without mutating D1.
+- `POST /unsubscribe/:token` in `worker/index.ts` performs the unsubscribe, returning HTML when `Accept` includes `text/html` (human button) and JSON `{ ok: true }` otherwise (RFC 8058 one-click).
+Proof:
+- `test/review1-security.test.ts` (`FIX 7`) + `test/email-messaging.test.ts`: confirms `GET /unsubscribe/:token` leaves `families.email_unsubscribed_at` NULL and renders the POST form, while `POST` sets `email_unsubscribed_at` and suppresses subsequent sends.
+
+## FIX 8: hello@attendclear.com inbound mail routing (staged as GATE 5; ZERO DNS changes), DONE, 2026-12-12
+Built:
+- Audited live DNS (no apex MX record; apex TXT `"v=spf1 include:_spf.mx.cloudflare.net ~all"`; `_dmarc` `"v=DMARC1; p=reject;"`; `reply.attendclear.com` Email Routing unchanged) and documented exact apex MX + Email Routing custom address rule in `## GATE 5` below. Zero DNS modifications made.
+
+## GATE 5: Enable Cloudflare Email Routing for hello@attendclear.com -> micahberkley@gmail.com, 2026-12-12
+Status: HELD (zero DNS changes made; awaiting Micah's explicit approval)
+Current verified DNS on `attendclear.com`:
+- Apex (`attendclear.com`): NO `MX` records (mail sent to `hello@attendclear.com` bounces).
+- Apex `TXT`: `"v=spf1 include:_spf.mx.cloudflare.net ~all"` (already allows Cloudflare Email Routing).
+- `_dmarc.attendclear.com` `TXT`: `"v=DMARC1; p=reject;"`.
+- `reply.attendclear.com`: existing subdomain Email Routing MX records (`route1/2/3.mx.cloudflare.net`) bound to catch-all Worker for family replies (left completely untouched).
+Exact DNS & Email Routing changes when approved:
+1. Enable Cloudflare Email Routing on apex `attendclear.com`, which adds the 3 apex MX records:
+   - `MX attendclear.com -> route1.mx.cloudflare.net` (priority `69` / Cloudflare assigned)
+   - `MX attendclear.com -> route2.mx.cloudflare.net` (priority `34` / Cloudflare assigned)
+   - `MX attendclear.com -> route3.mx.cloudflare.net` (priority `22` / Cloudflare assigned)
+2. Add one Email Routing custom address rule on `attendclear.com`:
+   - Custom address: `hello@attendclear.com`
+   - Action: `Send to an email` -> `micahberkley@gmail.com` (verified destination address)
+   - Catch-all on apex: keep `Drop` (do not forward arbitrary apex addresses).
+   - Leave `reply.attendclear.com` catch-all Worker rule completely untouched.
+Rollback plan:
+- Disable or delete the `hello@attendclear.com` Email Routing rule and remove the 3 apex MX records in Cloudflare Dashboard -> Email -> Email Routing (takes seconds; `reply.attendclear.com` unaffected).
+Approval needed from Micah:
+Reply with explicit approval to enable apex Email Routing and forward `hello@attendclear.com` to `micahberkley@gmail.com`.
+
+## HARDENING: All 7 smaller items from REVIEW 1 + GATE 2 Home page polish, DONE (staging), 2026-12-12
+Built:
+1. **Security headers on every response**: Added `applySecurityHeaders` global middleware + error wrapper in `worker/index.ts` and `public/_headers` for Cloudflare Static Assets (`Content-Security-Policy` with `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`).
+2. **Turnstile fail-closed in product mode**: Updated `worker/lib/turnstile.ts` so unset `TURNSTILE_SECRET` throws `403 turnstile_failed` in product mode (only `demo` skips).
+3. **Removed legacy `POST /api/import` in product mode**: Moved `POST /api/import` inside `if (mode === 'demo')` in `worker/index.ts` (returns `404` in product mode).
+4. **Owner-only imports, undo, and full personal-data exports**: Enforced `requireOwner` (`403` for staff in product mode) on `POST /api/imports/preview`, `POST /api/imports/commit`, `GET /api/imports`, `POST /api/imports/:id/undo`, `GET /api/export/:name`, and `GET /api/calendar.ics`; hid `Import CSV` button for non-owners in `src/pages/Settings.tsx`.
+5. **Owner-only, staging-only backup restore**: Added `POST /api/org/backups/restore` gated by `ALLOW_RESTORE === 'true'` (set ONLY in `env.staging.vars`; returns `404` in production/demo) and `owner` role (`403` for staff), hardened `restoreOrgBackup` in `worker/lib/backup.ts` against UNIQUE collisions on re-restore, and added documented CLI helper `scripts/restore-backup.mjs`.
+6. **Static tenant `org_id` INSERT guard**: Added Vitest static scan across all `worker/**/*.ts` (excluding `worker/seed/`) in `test/review1-security.test.ts` confirming every `INSERT` into a tenant table explicitly names `org_id`.
+7. **Live status board privacy**: Coordinator already scrubbed/secured the live status board so account IDs and personal emails are not publicly exposed.
+8. **GATE 2 Home page polish**: Converted `.home-hero` in `src/pages/Home.tsx` + `src/styles.css` to a balanced 2-column desktop layout (`1.12fr / 0.88fr`, collapsing cleanly at `<= 960px`) with a restrained Apple/Airbnb product preview card (`Oakridge Youth`: sheet photo -> Spanish check-in draft -> `91%` quarter attendance linked to photos; zero Fraunces, zero dashes, zero Tidepath/Marisol names). Updated `src/components/Turnstile.tsx` (`appearance: 'interaction-only'`, `failed` collapse, `.turnstile-box:empty { display: none; }`) to eliminate the blank gap above "Request early access".
+Proof:
+- `npm run lint`: 0 errors.
+- `npm run typecheck` (`tsc -b`) and `npx tsc -p test/tsconfig.json --noEmit`: 0 errors.
+- `npm test` (`vitest run --maxWorkers=2`): 12 test files passed, **45/45 tests passed** in 33.46s (including all 8 tests in `test/review1-security.test.ts`).
+- Visual & HTTP QA (`@qa-2` + `@architect-2`): updated screenshots captured and visually verified under `reports/checkpoints/M8/` (`home-1440.png`, `home-375.png`, `settings-members-1440.png`) — 0 console/page errors, 0px horizontal overflow, 14px textarea-to-button gap (`turnstileHeight: 0`), security headers confirmed on static assets, JSON API routes, and error responses.
+- Staging deploy: `npm run deploy:staging` deployed `attendclear-staging` Version ID `60bea377-5376-4b72-abb3-e1001ad8b2c0` (Worker startup time: 8 ms, custom domain `staging.attendclear.com`).
+- Live endpoint checks (production and demo untouched):
+  - `https://staging.attendclear.com` -> `HTTP/2 302` to Cloudflare Access (`theaimogul.cloudflareaccess.com`)
+  - `https://attendclear.com` -> `HTTP/2 200` untouched
+  - `https://www.attendclear.com` -> `HTTP/2 200` untouched
+  - `https://check.micahberkley.com` -> `HTTP/2 200` untouched
+  - `https://chiggitycheck.micahberkley.com` -> `HTTP/2 200` untouched
+  - `https://demo.attendclear.com` -> `HTTP/2 200` untouched
+Next: All `REVIEW 1` fixes (FIX 1 to FIX 8), hardening items, and GATE 2 polish are complete and staged (`v2.0.0-rc.2` on `production`). Await Micah's approval on GATEs 1 to 5 before production cutover or DNS changes.

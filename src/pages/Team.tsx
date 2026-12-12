@@ -7,13 +7,15 @@ import { ErrorState, Shimmer, useApi } from '../components/ui'
 const ROLE_LABEL: Record<string, string> = { owner: 'Owner', staff: 'Staff', mentor: 'Mentor' }
 
 export default function Team() {
-  const { toast } = useApp()
+  const { auth, refreshAuth, toast } = useApp()
   const team = useApi(api.team, [])
   const [email, setEmail] = useState('')
   const [role, setRole] = useState<InviteRole>('staff')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [revoking, setRevoking] = useState<number | null>(null)
+  const [confirmRemoveId, setConfirmRemoveId] = useState<number | null>(null)
+  const [removingId, setRemovingId] = useState<number | null>(null)
 
   useEffect(() => { document.title = 'Team · AttendClear' }, [])
 
@@ -46,6 +48,24 @@ export default function Team() {
     }
   }
 
+  const remove = async (userId: number) => {
+    setRemovingId(userId)
+    try {
+      await api.removeMember(userId)
+      setConfirmRemoveId(null)
+      if (auth.status === 'signed_in' && auth.user?.id === userId) {
+        await refreshAuth()
+        return
+      }
+      toast('Team member removed and signed out.')
+      team.reload(true)
+    } catch (x) {
+      toast(errMsg(x))
+    } finally {
+      setRemovingId(null)
+    }
+  }
+
   if (team.error) return <ErrorState error={team.error} onRetry={team.reload} />
   if (!team.data) {
     return (
@@ -59,6 +79,8 @@ export default function Team() {
 
   const { org, role: myRole, members, invites } = team.data
   const isOwner = myRole === 'owner'
+  const ownerCount = members.filter((m) => m.role === 'owner').length
+  const myUserId = auth.status === 'signed_in' ? auth.user?.id : null
 
   return (
     <>
@@ -75,15 +97,53 @@ export default function Team() {
       <section className="card white" style={{ padding: 24 }}>
         <div className="title" style={{ fontSize: 18 }}>Team members</div>
         <div style={{ marginTop: 14 }}>
-          {members.map((m) => (
-            <div key={m.id} className="kv" style={{ alignItems: 'center', padding: '12px 0' }}>
-              <div>
-                <div style={{ fontWeight: 600 }}>{m.name || m.email}</div>
-                {m.name && <div className="sub" style={{ fontSize: 13 }}>{m.email}</div>}
+          {members.map((m) => {
+            const isLastOwner = m.role === 'owner' && ownerCount <= 1
+            const canRemove = isOwner && !isLastOwner
+            const confirming = confirmRemoveId === m.id
+            return (
+              <div key={m.id} className="kv" style={{ alignItems: 'center', padding: '12px 0', gap: 12 }}>
+                <div>
+                  <div style={{ fontWeight: 600 }}>
+                    {m.name || m.email}
+                    {myUserId === m.id && <span className="sub" style={{ fontWeight: 400, marginLeft: 6 }}>(You)</span>}
+                  </div>
+                  {m.name && <div className="sub" style={{ fontSize: 13 }}>{m.email}</div>}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                  <span className="pill ghost">{ROLE_LABEL[m.role] ?? m.role}</span>
+                  {canRemove && (confirming ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn dark sm"
+                        disabled={removingId === m.id}
+                        onClick={() => void remove(m.id)}
+                      >
+                        {removingId === m.id ? 'Removing…' : 'Confirm remove'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        disabled={removingId === m.id}
+                        onClick={() => setConfirmRemoveId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={() => setConfirmRemoveId(m.id)}
+                    >
+                      Remove
+                    </button>
+                  ))}
+                </div>
               </div>
-              <span className="pill ghost">{ROLE_LABEL[m.role] ?? m.role}</span>
-            </div>
-          ))}
+            )
+          })}
         </div>
       </section>
 

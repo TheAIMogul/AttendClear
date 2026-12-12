@@ -8,6 +8,7 @@ interface TurnstileApi {
       sitekey: string
       action?: string
       theme?: 'light' | 'dark' | 'auto'
+      appearance?: 'always' | 'execute' | 'interaction-only'
       callback?: (token: string) => void
       'expired-callback'?: () => void
       'error-callback'?: () => void
@@ -71,6 +72,7 @@ export default function Turnstile({
   resetKey?: number
 }) {
   const [siteKey, setSiteKey] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const widgetIdRef = useRef<string | null>(null)
   const onTokenRef = useRef(onToken)
@@ -88,7 +90,12 @@ export default function Turnstile({
     if (!siteKey) return
     let alive = true
     void loadTurnstileScript().then((ts) => {
-      if (!alive || !ts || !containerRef.current) return
+      if (!alive) return
+      if (!ts || !containerRef.current) {
+        setFailed(true)
+        return
+      }
+      setFailed(false)
       if (widgetIdRef.current) {
         try { ts.remove(widgetIdRef.current) } catch { /* ignore */ }
         widgetIdRef.current = null
@@ -97,9 +104,16 @@ export default function Turnstile({
         sitekey: siteKey,
         action,
         theme: 'light',
-        callback: (token) => onTokenRef.current(token),
+        appearance: 'interaction-only',
+        callback: (token) => {
+          setFailed(false)
+          onTokenRef.current(token)
+        },
         'expired-callback': () => onTokenRef.current(null),
-        'error-callback': () => onTokenRef.current(null),
+        'error-callback': () => {
+          onTokenRef.current(null)
+          setFailed(true)
+        },
       })
     })
     return () => {
@@ -117,6 +131,6 @@ export default function Turnstile({
     try { window.turnstile.reset(widgetIdRef.current) } catch { /* ignore */ }
   }, [resetKey])
 
-  if (!siteKey) return null
-  return <div ref={containerRef} className="turnstile-box" style={{ marginTop: 6 }} />
+  if (!siteKey || failed) return null
+  return <div ref={containerRef} className="turnstile-box" />
 }

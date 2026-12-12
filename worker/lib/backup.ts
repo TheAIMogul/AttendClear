@@ -163,26 +163,39 @@ export async function restoreOrgBackup(
   const followupMap = new Map<number, number>();
   const messageMap = new Map<number, number>();
   const restored: Record<string, number> = {};
+  const nonce = crypto.randomUUID().slice(0, 8);
   const mapOpt = (m: Map<number, number>, id: number | null | undefined) => (id != null ? (m.get(id) ?? null) : null);
 
   for (const r of payload.tables.programs) {
-    const ins = await env.DB.prepare(
-      `INSERT INTO programs (org_id, slug, name, is_private, archived_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-    ).bind(targetOrgId, r.slug, r.name, r.is_private ?? 0, r.archived_at ?? null, r.created_at).run();
-    programMap.set(r.id, Number(ins.meta.last_row_id));
+    const existing = await env.DB.prepare(`SELECT id FROM programs WHERE org_id = ? AND slug = ?`)
+      .bind(targetOrgId, r.slug).first<{ id: number }>();
+    if (existing) {
+      programMap.set(r.id, existing.id);
+    } else {
+      const ins = await env.DB.prepare(
+        `INSERT INTO programs (org_id, slug, name, is_private, archived_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      ).bind(targetOrgId, r.slug, r.name, r.is_private ?? 0, r.archived_at ?? null, r.created_at).run();
+      programMap.set(r.id, Number(ins.meta.last_row_id));
+    }
   }
   restored.programs = payload.tables.programs.length;
 
   for (const r of payload.tables.sites) {
-    const ins = await env.DB.prepare(
-      `INSERT INTO sites (org_id, name, short_name, archived_at, created_at) VALUES (?, ?, ?, ?, ?)`,
-    ).bind(targetOrgId, r.name, r.short_name ?? null, r.archived_at ?? null, r.created_at).run();
-    siteMap.set(r.id, Number(ins.meta.last_row_id));
+    const existing = await env.DB.prepare(`SELECT id FROM sites WHERE org_id = ? AND name = ?`)
+      .bind(targetOrgId, r.name).first<{ id: number }>();
+    if (existing) {
+      siteMap.set(r.id, existing.id);
+    } else {
+      const ins = await env.DB.prepare(
+        `INSERT INTO sites (org_id, name, short_name, archived_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+      ).bind(targetOrgId, r.name, r.short_name ?? null, r.archived_at ?? null, r.created_at).run();
+      siteMap.set(r.id, Number(ins.meta.last_row_id));
+    }
   }
   restored.sites = payload.tables.sites.length;
 
   for (const r of payload.tables.families) {
-    const unsubToken = r.unsubscribe_token ? `${r.unsubscribe_token}-r${targetOrgId}` : null;
+    const unsubToken = r.unsubscribe_token ? `${r.unsubscribe_token}-r${targetOrgId}-${nonce}` : null;
     const ins = await env.DB.prepare(
       `INSERT INTO families (org_id, household_name, primary_contact_name, relationship, phone, email, language, address, neighborhood, created_from, created_at, email_consent_at, email_consent_method, email_consent_by, email_unsubscribed_at, unsubscribe_token)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -235,7 +248,7 @@ export async function restoreOrgBackup(
   restored.matches = payload.tables.matches.length;
 
   for (const r of payload.tables.printed_sheets) {
-    const code = `${r.code}-R${targetOrgId}`;
+    const code = `${r.code}-R${targetOrgId}-${nonce}`;
     const ins = await env.DB.prepare(
       `INSERT INTO printed_sheets (org_id, code, program_id, program, site_id, site, held_at, facilitator_name, roster_json, blank_rows, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -248,12 +261,17 @@ export async function restoreOrgBackup(
   restored.printed_sheets = payload.tables.printed_sheets.length;
 
   for (const r of payload.tables.sessions) {
+    let photoSha: string | null = r.photo_sha256 ?? null;
+    if (photoSha) {
+      const clash = await env.DB.prepare(`SELECT 1 FROM sessions WHERE org_id = ? AND photo_sha256 = ?`).bind(targetOrgId, photoSha).first();
+      if (clash) photoSha = null;
+    }
     const ins = await env.DB.prepare(
       `INSERT INTO sessions (org_id, program, program_id, site, site_id, held_at, start_time, facilitator_mentor_id, source, photo_key, photo_url, photo_sha256, header_confidence, read_json, read_source, status, captured_by, captured_at, printed_sheet_id, qr_payload, workflow_id, workflow_status, workflow_error, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       targetOrgId, r.program, mapOpt(programMap, r.program_id), r.site, mapOpt(siteMap, r.site_id), r.held_at, r.start_time,
-      mapOpt(mentorMap, r.facilitator_mentor_id), r.source, r.photo_key, r.photo_url, r.photo_sha256, r.header_confidence,
+      mapOpt(mentorMap, r.facilitator_mentor_id), r.source, r.photo_key, r.photo_url, photoSha, r.header_confidence,
       r.read_json, r.read_source, r.status, r.captured_by, r.captured_at, mapOpt(printedSheetMap, r.printed_sheet_id),
       r.qr_payload, r.workflow_id, r.workflow_status, r.workflow_error, r.created_at,
     ).run();

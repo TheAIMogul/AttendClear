@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { ScenarioResult } from '../../shared/types';
 import { respond } from './ai';
 import { refreshFollowups } from './followups';
+import { notPrivateKidSql } from './privacy';
 import { type Env, HttpError, addDays, md, nameScore, normalize, nowISO, stripAccents, time12 } from './util';
 
 type Row = Record<string, any>;
@@ -67,7 +68,7 @@ export async function buildScenario(env: Env, orgId: number, prompt: string): Pr
   const steps: ScenarioResult['steps'] = [];
   const families = (await env.DB.prepare(`SELECT id, household_name, primary_contact_name, language, neighborhood FROM families WHERE org_id=?`).bind(orgId).all()).results as Row[];
   const mentors = (await env.DB.prepare(`SELECT id, full_name FROM mentors WHERE org_id=?`).bind(orgId).all()).results as Row[];
-  const kidsAll = (await env.DB.prepare(`SELECT id, first_name, last_name, family_id, program, site FROM kids WHERE org_id=? AND program!='counseling'`).bind(orgId).all()).results as Row[];
+  const kidsAll = (await env.DB.prepare(`SELECT k.id, k.first_name, k.last_name, k.family_id, k.program, k.site FROM kids k WHERE k.org_id=? AND ${notPrivateKidSql('k')}`).bind(orgId).all()).results as Row[];
   const sites = (await env.DB.prepare(`SELECT DISTINCT site FROM sessions WHERE org_id=? AND site != ''`).bind(orgId).all()).results as Row[];
 
   // 1) The model writes the dataset

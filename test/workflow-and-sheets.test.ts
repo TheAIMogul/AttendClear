@@ -11,8 +11,12 @@ import type { Env } from '../worker/lib/util';
 const baseEnv = env as unknown as Env;
 
 async function callProduct(path: string, opts: { method?: string; body?: BodyInit | object; cookie?: string; isForm?: boolean } = {}) {
+  const method = (opts.method || 'GET').toUpperCase();
   const headers = new Headers();
   if (opts.cookie) headers.set('Cookie', `${SESSION_COOKIE}=${opts.cookie}`);
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers.set('Origin', 'https://staging.attendclear.com');
+  }
   let body: BodyInit | undefined;
   if (opts.body !== undefined) {
     if (opts.isForm) {
@@ -21,9 +25,12 @@ async function callProduct(path: string, opts: { method?: string; body?: BodyIni
       headers.set('Content-Type', 'application/json');
       body = JSON.stringify(opts.body);
     }
+  } else if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+    headers.set('Content-Type', 'application/json');
+    body = '{}';
   }
   const req = new Request(`https://staging.attendclear.com${path}`, {
-    method: opts.method || 'GET',
+    method,
     headers,
     ...(body !== undefined ? { body } : {}),
   });
@@ -32,6 +39,9 @@ async function callProduct(path: string, opts: { method?: string; body?: BodyIni
   await waitOnExecutionContext(ctx);
   return res;
 }
+
+const makeFakeJpeg = (seed: number) =>
+  new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, seed, seed + 1, 0xff, 0xd9]);
 
 async function seedOrgWithKids(slug: string, name: string) {
   const now = Math.floor(Date.now() / 1000);
@@ -96,7 +106,7 @@ describe('M5 printable QR sheets, durable Workflow retries, and manual tap atten
 
     // Upload a sheet photo with Org A's QR payload -> qr_matched: true
     const formA = new FormData();
-    formA.append('photo', new File([new Uint8Array([1, 2, 3, 4, 5])], 'sheet-a.jpg', { type: 'image/jpeg' }));
+    formA.append('photo', new File([makeFakeJpeg(1)], 'sheet-a.jpg', { type: 'image/jpeg' }));
     formA.append('qr_payload', sheet.qr_payload);
     const upA = await callProduct('/api/sheets/upload', { method: 'POST', cookie: orgA.cookie, body: formA, isForm: true });
     expect(upA.status).toBe(200);
@@ -132,7 +142,7 @@ describe('M5 printable QR sheets, durable Workflow retries, and manual tap atten
 
     // Upload by Org B carrying Org A's QR payload -> STRICT tenant check ignores cross-org QR!
     const formB = new FormData();
-    formB.append('photo', new File([new Uint8Array([9, 8, 7, 6, 5])], 'sheet-b.jpg', { type: 'image/jpeg' }));
+    formB.append('photo', new File([makeFakeJpeg(2)], 'sheet-b.jpg', { type: 'image/jpeg' }));
     formB.append('qr_payload', sheet.qr_payload);
     const upB = await callProduct('/api/sheets/upload', { method: 'POST', cookie: orgB.cookie, body: formB, isForm: true });
     expect(upB.status).toBe(200);
@@ -151,7 +161,7 @@ describe('M5 printable QR sheets, durable Workflow retries, and manual tap atten
     const printed = (await createSheet.json()) as PrintableSheet;
 
     const form = new FormData();
-    form.append('photo', new File([new Uint8Array([11, 22, 33, 44, 55, 66])], 'wf-sheet.jpg', { type: 'image/jpeg' }));
+    form.append('photo', new File([makeFakeJpeg(3)], 'wf-sheet.jpg', { type: 'image/jpeg' }));
     form.append('qr_payload', printed.qr_payload);
     const up = await callProduct('/api/sheets/upload', { method: 'POST', cookie: orgA.cookie, body: form, isForm: true });
     const uploaded = (await up.json()) as UploadResponse;

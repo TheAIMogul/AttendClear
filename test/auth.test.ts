@@ -1,6 +1,6 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../worker/index';
 import { hashToken, SESSION_COOKIE } from '../worker/lib/auth';
 import type { Env } from '../worker/lib/util';
@@ -42,19 +42,34 @@ async function callWorker(
   path: string,
   opts: { method?: string; body?: unknown; cookie?: string; ip?: string; mode?: 'product' | 'demo'; emailBinding?: unknown } = {},
 ) {
+  const method = (opts.method || 'GET').toUpperCase();
   const headers = new Headers();
-  if (opts.body !== undefined) headers.set('Content-Type', 'application/json');
+  let payload = opts.body;
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers.set('Origin', 'https://staging.attendclear.com');
+  }
+  if (path === '/api/auth/request-link' && payload && typeof payload === 'object' && !('turnstile_token' in payload)) {
+    payload = { ...(payload as Record<string, unknown>), turnstile_token: 'test-turnstile-token' };
+  }
+  if (payload !== undefined) {
+    headers.set('Content-Type', 'application/json');
+  } else if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+    headers.set('Content-Type', 'application/json');
+    payload = {};
+  }
   if (opts.cookie) headers.set('Cookie', `${SESSION_COOKIE}=${opts.cookie}`);
   if (opts.ip) headers.set('CF-Connecting-IP', opts.ip);
   const req = new Request(`https://staging.attendclear.com${path}`, {
-    method: opts.method || 'GET',
+    method,
     headers,
-    ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const ctx = createExecutionContext();
   const testEnv = {
     ...baseEnv,
     APP_MODE: opts.mode ?? 'product',
+    TURNSTILE_SECRET: 'test-turnstile-secret',
+    TURNSTILE_HOSTNAMES: 'staging.attendclear.com',
     ...(opts.emailBinding ? { EMAIL: opts.emailBinding } : {}),
   } as Env;
   const res = await worker.fetch(req, testEnv, ctx);
@@ -63,6 +78,17 @@ async function callWorker(
 }
 
 describe('passwordless email auth, sessions, and staff invites', () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ success: true, action: 'signin_link', hostname: 'staging.attendclear.com' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it('completes org signup -> one-time verify -> sliding session -> logout, without email enumeration', async () => {
     const mail = makeMockEmail();
 

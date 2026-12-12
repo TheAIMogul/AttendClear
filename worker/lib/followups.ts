@@ -2,6 +2,7 @@
 import type { Fact, Lang, Severity } from '../../shared/types';
 import { decide, respond } from './ai';
 import { getOrg } from './org';
+import { notPrivateKidSql } from './privacy';
 import { type Env, addDays, daysBetween, isDemo, md, dowLong, time12, nowISO, todayISO, LANG_NAME, shortSite } from './util';
 
 export const SEV_RANK: Record<Severity, number> = { fine: 0, watch: 1, call: 2, urgent: 3 };
@@ -67,7 +68,7 @@ export async function featuresFor(env: Env, orgId: number, kidIds: number[]): Pr
   const kids = (await env.DB.prepare(`SELECT k.*, f.primary_contact_name AS guardian, f.relationship, f.phone, f.language, f.household_name,
       (SELECT m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id AND m.org_id=x.org_id WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL ORDER BY x.started_at DESC LIMIT 1) AS mentor,
       (SELECT x.started_at FROM matches x WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL ORDER BY x.started_at DESC LIMIT 1) AS mentor_since
-      FROM kids k JOIN families f ON f.id=k.family_id AND f.org_id=k.org_id WHERE k.org_id=? AND k.id IN (${ph})`).bind(orgId, ...kidIds).all()).results as Record<string, any>[];
+      FROM kids k JOIN families f ON f.id=k.family_id AND f.org_id=k.org_id WHERE k.org_id=? AND k.id IN (${ph}) AND ${notPrivateKidSql('k')}`).bind(orgId, ...kidIds).all()).results as Record<string, any>[];
   const att = (await env.DB.prepare(`SELECT a.kid_id, a.mark, s.held_at, s.program, s.site FROM attendance a JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id
       WHERE a.org_id=? AND a.kid_id IN (${ph}) AND s.held_at >= ? AND s.status='confirmed' ORDER BY s.held_at`).bind(orgId, ...kidIds, since).all()).results as Record<string, any>[];
   const contacts = (await env.DB.prepare(`SELECT kid_id, MAX(happened_at) AS last FROM contacts WHERE org_id=? AND kid_id IN (${ph}) GROUP BY kid_id`).bind(orgId, ...kidIds).all()).results as Record<string, any>[];

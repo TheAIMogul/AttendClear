@@ -1,6 +1,6 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../worker/index';
 import type { Env } from '../worker/lib/util';
 
@@ -10,20 +10,49 @@ async function callWorker(
   path: string,
   opts: { mode?: 'product' | 'demo'; method?: string; body?: unknown; envOverride?: Partial<Env> } = {},
 ) {
+  const method = (opts.method || 'GET').toUpperCase();
   const headers = new Headers();
-  if (opts.body !== undefined) headers.set('Content-Type', 'application/json');
+  let payload = opts.body;
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers.set('Origin', 'https://staging.attendclear.com');
+  }
+  if (path === '/api/early-testers' && payload && typeof payload === 'object' && !('turnstile_token' in payload)) {
+    payload = { ...(payload as Record<string, unknown>), turnstile_token: 'test-turnstile-token' };
+  }
+  if (payload !== undefined) headers.set('Content-Type', 'application/json');
   const req = new Request(`https://staging.attendclear.com${path}`, {
-    method: opts.method || 'GET',
+    method,
     headers,
-    ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const ctx = createExecutionContext();
-  const res = await worker.fetch(req, { ...baseEnv, APP_MODE: opts.mode || 'product', ...opts.envOverride } as Env, ctx);
+  const res = await worker.fetch(
+    req,
+    {
+      ...baseEnv,
+      APP_MODE: opts.mode || 'product',
+      TURNSTILE_SECRET: 'test-turnstile-secret',
+      TURNSTILE_HOSTNAMES: 'staging.attendclear.com',
+      ...opts.envOverride,
+    } as Env,
+    ctx,
+  );
   await waitOnExecutionContext(ctx);
   return res;
 }
 
 describe('M8 launch readiness: early-access owner alert email, honeypot, resilience, and mode health', () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ success: true, action: 'early_access', hostname: 'staging.attendclear.com' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it('saves real early-access sign-ups to D1 and sends owner alert email to micahberkley@gmail.com', async () => {
     const sent: any[] = [];
     const mockEmail = {

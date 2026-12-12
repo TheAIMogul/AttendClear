@@ -8,9 +8,18 @@ import type { Env } from '../worker/lib/util';
 const baseEnv = env as unknown as Env;
 
 async function callProduct(path: string, init: RequestInit = {}, cookie?: string) {
+  const method = (init.method || 'GET').toUpperCase();
   const headers = new Headers(init.headers);
+  let body = init.body;
   if (cookie) headers.set('Cookie', `${SESSION_COOKIE}=${cookie}`);
-  const req = new Request(`https://staging.attendclear.com${path}`, { ...init, headers });
+  if (method !== 'GET' && method !== 'HEAD') {
+    if (!headers.has('Origin')) headers.set('Origin', 'https://staging.attendclear.com');
+    if (method !== 'DELETE' && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+      if (body === undefined) body = '{}';
+    }
+  }
+  const req = new Request(`https://staging.attendclear.com${path}`, { ...init, method, headers, ...(body !== undefined ? { body } : {}) });
   const ctx = createExecutionContext();
   const res = await worker.fetch(req, { ...baseEnv, APP_MODE: 'product' } as Env, ctx);
   await waitOnExecutionContext(ctx);

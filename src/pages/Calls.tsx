@@ -19,6 +19,7 @@ const EVENT_LABEL: Record<MessageEvent['status'], string> = {
   received: 'Replied',
   bounced: 'Bounced',
   suppressed: 'Suppressed',
+  unverified: 'Unverified sender',
 }
 
 function whenLabel(f: FollowupItem, status: Status) {

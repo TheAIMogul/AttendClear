@@ -7,7 +7,29 @@ import { decide, readSheet, type SheetRead } from './ai';
 import { featuresFor, refreshFollowups, ruleSeverity } from './followups';
 import { getOrg } from './org';
 import { parseQrPayload } from './printable';
+import { isProgramPrivate, notPrivateKidSql } from './privacy';
 import { type Env, HttpError, addDays, isDemo, md, nameScore, normalize, nowISO, sha256Hex, shortSite, time12, toBase64, todayISO } from './util';
+
+const HEIC_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1', 'heim', 'heis', 'hevm', 'hevs']);
+
+/** Sniffs JPEG, PNG, or HEIC/HEIF magic bytes; returns null for any other payload (including HTML/SVG/scripts). */
+export function detectImageMime(bytes: ArrayBuffer): 'image/jpeg' | 'image/png' | 'image/heic' | null {
+  const b = new Uint8Array(bytes);
+  if (b.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47
+    && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a
+  ) return 'image/png';
+  // ISO BMFF / HEIC: bytes 4..7 == 'ftyp' and bytes 8..11 in HEIC brand list
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    const brand = String.fromCharCode(b[8], b[9], b[10], b[11]).toLowerCase();
+    if (HEIC_BRANDS.has(brand)) return 'image/heic';
+  }
+  return null;
+}
 
 type Row = Record<string, any>;
 const SITES = ['Citrus Grove MS', 'West Little River CC', 'Tidepath office'];
@@ -66,7 +88,8 @@ async function storePhoto(
   let url = photoUrl;
   let key: string | null = null;
   if (!url) {
-    key = `org/${orgId}/uploads/${sha.slice(0, 24)}.${mime.includes('png') ? 'png' : 'jpg'}`;
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/heic' ? 'heic' : 'jpg';
+    key = `org/${orgId}/uploads/${sha.slice(0, 24)}.${ext}`;
     await env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: mime } });
     url = `/api/photos/${key}`;
   }
@@ -89,7 +112,10 @@ export async function upload(env: Env, orgId: number, file: File, staffName?: st
   const t0 = Date.now();
   if (!file || !file.size) throw new HttpError(400, 'no_photo', 'Attach a photo of the sheet.');
   if (file.size > 12 * 1024 * 1024) throw new HttpError(413, 'too_big', 'That photo is over 12 MB. Try again with a smaller one.');
-  return storePhoto(env, orgId, await file.arrayBuffer(), file.type || 'image/jpeg', null, t0, staffName, qrPayload);
+  const bytes = await file.arrayBuffer();
+  const detected = detectImageMime(bytes);
+  if (!detected) throw new HttpError(400, 'invalid_photo', 'Upload a JPEG, PNG, or HEIC photo.');
+  return storePhoto(env, orgId, bytes, detected, null, t0, staffName, qrPayload);
 }
 
 export async function captureSample(env: Env, orgId: number, origin: string, key: string): Promise<UploadResponse> {
@@ -138,7 +164,7 @@ function parseProgram(env: Env, s: string): Program {
 async function candidatesFor(env: Env, orgId: number, rows: SheetRead['rows'], site: string, program: string) {
   const kids = (await env.DB.prepare(`SELECT k.id, k.first_name, k.last_name, k.preferred_name, k.grade, k.school, k.program, k.site,
       (SELECT m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id AND m.org_id=x.org_id WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL LIMIT 1) mentor
-    FROM kids k WHERE k.org_id=? AND lower(k.program) != 'counseling' AND k.status != 'exited'`).bind(orgId).all()).results as Row[];
+    FROM kids k WHERE k.org_id=? AND ${notPrivateKidSql('k')} AND k.status != 'exited'`).bind(orgId).all()).results as Row[];
   const aliasRows = (await env.DB.prepare(`SELECT entity_id, raw_text FROM aliases WHERE org_id=? AND entity='kid'`).bind(orgId).all()).results as Row[];
   const aliasMap = new Map<number, string[]>();
   for (const a of aliasRows) aliasMap.set(a.entity_id, [...(aliasMap.get(a.entity_id) || []), a.raw_text]);
@@ -603,7 +629,7 @@ export async function confirm(env: Env, orgId: number, sessionId: number, body: 
   }
   if (stmts.length) await env.DB.batch(stmts);
   let hoursLogged = 0;
-  if (facId && h.program !== 'counseling') {
+  if (facId && !(await isProgramPrivate(env, orgId, null, h.program))) {
     const key = `${facId}|${h.held_at}|${SITE_KEY[h.site] ?? h.site}|${h.program}`;
     const prior = await env.DB.prepare(`SELECT id FROM hours WHERE org_id=? AND dedupe_key=? AND superseded_by IS NULL ORDER BY id LIMIT 1`).bind(orgId, key).first<Row>();
     await env.DB.prepare(`INSERT INTO hours (org_id, mentor_id, session_id, held_on, site, program, hours, reported_at, source, raw_text, dedupe_key, superseded_by, note) VALUES (?,?,?,?,?,?,?,?, 'sheet', NULL, ?, ?, ?)`)

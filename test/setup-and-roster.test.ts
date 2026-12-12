@@ -12,13 +12,23 @@ import type { Env } from '../worker/lib/util';
 const baseEnv = env as unknown as Env;
 
 async function callProduct(path: string, opts: { method?: string; body?: unknown; cookie?: string } = {}) {
+  const method = (opts.method || 'GET').toUpperCase();
   const headers = new Headers();
-  if (opts.body !== undefined) headers.set('Content-Type', 'application/json');
+  let payload = opts.body;
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers.set('Origin', 'https://staging.attendclear.com');
+  }
+  if (payload !== undefined) {
+    headers.set('Content-Type', 'application/json');
+  } else if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+    headers.set('Content-Type', 'application/json');
+    payload = {};
+  }
   if (opts.cookie) headers.set('Cookie', `${SESSION_COOKIE}=${opts.cookie}`);
   const req = new Request(`https://staging.attendclear.com${path}`, {
-    method: opts.method || 'GET',
+    method,
     headers,
-    ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const ctx = createExecutionContext();
   const res = await worker.fetch(req, { ...baseEnv, APP_MODE: 'product' } as Env, ctx);

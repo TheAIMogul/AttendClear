@@ -5,6 +5,7 @@ import type {
 } from '../../shared/types';
 import { refreshFollowups } from './followups';
 import { ensureProgram, ensureSite, getOrg } from './org';
+import { notPrivateKidSql } from './privacy';
 import { type Env, HttpError, isDemo, nowISO, shortSite, todayISO } from './util';
 
 type Row = Record<string, any>;
@@ -142,11 +143,11 @@ export async function createPrintableSheet(
 
   // Fetch active kids matching org + program (+ site if set; fall back to program-only if site has 0 kids)
   const progKids = (await env.DB.prepare(
-    `SELECT id, first_name, last_name, site_id, site
-     FROM kids
-     WHERE org_id = ? AND status != 'exited' AND lower(program) != 'counseling'
-       AND (program_id = ? OR lower(program) = lower(?))
-     ORDER BY last_name, first_name`,
+    `SELECT k.id, k.first_name, k.last_name, k.site_id, k.site
+     FROM kids k
+     WHERE k.org_id = ? AND k.status != 'exited' AND ${notPrivateKidSql('k')}
+       AND (k.program_id = ? OR lower(k.program) = lower(?))
+     ORDER BY k.last_name, k.first_name`,
   ).bind(orgId, programId, programName).all()).results as Row[];
 
   let chosen = progKids;
@@ -218,10 +219,10 @@ export async function getSessionRoster(
   }
 
   let rows = (await env.DB.prepare(
-    `SELECT id, first_name, last_name, grade, school, program, program_id, site, site_id
-     FROM kids
-     WHERE org_id = ? AND status != 'exited' AND lower(program) != 'counseling'
-     ORDER BY last_name, first_name`,
+    `SELECT k.id, k.first_name, k.last_name, k.grade, k.school, k.program, k.program_id, k.site, k.site_id
+     FROM kids k
+     WHERE k.org_id = ? AND k.status != 'exited' AND ${notPrivateKidSql('k')}
+     ORDER BY k.last_name, k.first_name`,
   ).bind(orgId).all()).results as Row[];
 
   if (params.program_id && programName) {

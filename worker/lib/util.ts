@@ -1,7 +1,17 @@
 // Small shared helpers: real org-timezone clock (frozen in demo mode), name normalization, string similarity.
 
 export type AppMode = 'demo' | 'product';
-export type Env = Cloudflare.Env & { OPENAI_API_KEY?: string; TURNSTILE_SECRET?: string; AI_GATEWAY_ID: string; APP_MODE?: string };
+export type Env = Cloudflare.Env & {
+  OPENAI_API_KEY?: string;
+  TURNSTILE_SECRET?: string;
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_HOSTNAMES?: string;
+  AI_GATEWAY_ID: string;
+  APP_MODE?: string;
+  ALLOW_RESTORE?: string;
+  EMAIL?: SendEmail;
+  OUTBOUND_QUEUE?: Queue;
+};
 export const isDemo = (env: Env): boolean => env.APP_MODE === 'demo';
 
 const DEFAULT_TZ = 'America/New_York';

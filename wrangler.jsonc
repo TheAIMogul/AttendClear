@@ -1,6 +1,6 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "attendclear",
+	"name": "attendclear-local",
 	"main": "worker/index.ts",
 	"compatibility_date": "2026-11-04",
 	"compatibility_flags": ["nodejs_compat"],
@@ -9,7 +9,7 @@
 		"not_found_handling": "single-page-application",
 		"run_worker_first": ["/api/*", "/hooks/*", "/unsubscribe/*"]
 	},
-	"workers_dev": true,
+	"workers_dev": false,
 	"observability": {
 		"enabled": true,
 		"traces": { "enabled": true }
@@ -22,27 +22,9 @@
 		{ "binding": "PHOTOS", "bucket_name": "chiggitycheck-photos" }
 	],
 	"ai": { "binding": "AI" },
-	"send_email": [
-		{ "name": "EMAIL" }
-	],
 	"workflows": [
-		{ "binding": "SHEET_READ_WORKFLOW", "name": "attendclear-sheet-read", "class_name": "SheetReadWorkflow" }
+		{ "binding": "SHEET_READ_WORKFLOW", "name": "attendclear-sheet-read-local", "class_name": "SheetReadWorkflow" }
 	],
-	"queues": {
-		"producers": [
-			{ "binding": "OUTBOUND_QUEUE", "queue": "attendclear-outbound-staging" }
-		],
-		"consumers": [
-			{
-				"queue": "attendclear-outbound-staging",
-				"max_batch_size": 10,
-				"max_batch_timeout": 5,
-				"max_retries": 3,
-				"retry_delay": 60,
-				"dead_letter_queue": "attendclear-outbound-staging-dlq"
-			}
-		]
-	},
 	"vars": {
 		"APP_MODE": "demo",
 		"EMAIL_FROM": "hello@attendclear.com",
@@ -132,6 +114,7 @@
 			},
 			"vars": {
 				"APP_MODE": "product",
+				"ALLOW_RESTORE": "true",
 				"EMAIL_FROM": "hello@attendclear.com",
 				"EMAIL_REPLY_DOMAIN": "reply.attendclear.com",
 				"EARLY_ACCESS_ALERT_EMAIL": "micahberkley@gmail.com",

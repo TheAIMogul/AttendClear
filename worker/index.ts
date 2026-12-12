@@ -13,6 +13,7 @@ import * as imports from './lib/imports';
 import * as integrations from './lib/integrations';
 import * as messaging from './lib/messaging';
 import * as orgLib from './lib/org';
+import { isProgramPrivate, notPrivateKidSql } from './lib/privacy';
 import * as printable from './lib/printable';
 import { DEMO_RESET, EARLY_TESTER_IP, SCENARIO_GLOBAL, SCENARIO_IP, SIGNUP_IP, ipKey, pruneRateLimits, takeSlot } from './lib/ratelimit';
 import { renderReportPdf } from './lib/report-pdf';
@@ -35,10 +36,40 @@ type App = {
   };
 };
 
+const CSP_HEADER = [
+  "default-src 'self'",
+  "script-src 'self' https://challenges.cloudflare.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "connect-src 'self' https://challenges.cloudflare.com",
+  "frame-src https://challenges.cloudflare.com",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
+
+const ALLOWED_PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/heic']);
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function applySecurityHeaders(res: Response): Response {
+  const headers = new Headers(res.headers);
+  headers.set('Content-Security-Policy', CSP_HEADER);
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Frame-Options', 'DENY');
+  headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 const origin = (c: Context<App>) => new URL(c.req.url).origin;
 const rateLimited = (c: Context<App>, retryAfter: number, message: string) => {
   c.header('Retry-After', String(retryAfter));
   return c.json({ error: { code: 'rate_limited', message, retry_after: retryAfter } }, 429);
+};
+const requireOwner = (c: Context<App>, mode: AppMode, action: string) => {
+  if (mode === 'product' && c.get('auth')?.role !== 'owner') {
+    throw new HttpError(403, 'forbidden', `Only organization owners can ${action}.`);
+  }
 };
 const staffDisplayName = (c: Context<App>, mode: AppMode): string => {
   if (mode === 'demo') return c.env.STAFF_NAME;
@@ -77,14 +108,32 @@ const isPublicProductRoute = (method: string, path: string): boolean => {
   return false;
 };
 
+function isSameOriginRequest(req: Request): boolean {
+  const expected = new URL(req.url).origin;
+  const originHeader = req.headers.get('origin');
+  if (originHeader !== null) {
+    try {
+      return new URL(originHeader).origin === expected;
+    } catch {
+      return false;
+    }
+  }
+  return req.headers.get('sec-fetch-site') === 'same-origin';
+}
+
 export function createApp(mode: AppMode) {
   const app = new Hono<App>();
 
+  app.use('*', async (c, next) => {
+    await next();
+    c.res = applySecurityHeaders(c.res);
+  });
+
   app.onError((err, c) => {
-    if (err instanceof RateLimitError) return rateLimited(c, err.retryAfter, err.message);
-    if (err instanceof HttpError) return c.json({ error: { code: err.code, message: err.message } }, err.status as 400);
+    if (err instanceof RateLimitError) return applySecurityHeaders(rateLimited(c, err.retryAfter, err.message));
+    if (err instanceof HttpError) return applySecurityHeaders(c.json({ error: { code: err.code, message: err.message } }, err.status as 400));
     console.error(err);
-    return c.json({ error: { code: 'server_error', message: 'Something went wrong on our side. Try again.' } }, 500);
+    return applySecurityHeaders(c.json({ error: { code: 'server_error', message: 'Something went wrong on our side. Try again.' } }, 500));
   });
 
   if (mode === 'demo') {
@@ -96,18 +145,43 @@ export function createApp(mode: AppMode) {
     });
   } else {
     app.use('/api/*', async (c, next) => {
-      if (isPublicProductRoute(c.req.method, c.req.path)) {
-        await next();
-        return;
+      const method = c.req.method.toUpperCase();
+      // 1) Cross-subdomain / cross-origin CSRF guard on all mutating /api/* requests
+      if (MUTATING_METHODS.has(method) && !isSameOriginRequest(c.req.raw)) {
+        return c.json({ error: { code: 'csrf_blocked', message: 'Cross-origin request blocked.' } }, 403);
       }
-      const session = await auth.resolveSession(c.env, c.req.raw);
-      if (!session) {
-        return c.json({ error: { code: 'unauthorized', message: 'Please sign in to continue.' } }, 401);
+
+      // 2) Auth check (except public product routes)
+      let refreshedCookie: string | null = null;
+      if (!isPublicProductRoute(method, c.req.path)) {
+        const session = await auth.resolveSession(c.env, c.req.raw);
+        if (!session) {
+          return c.json({ error: { code: 'unauthorized', message: 'Please sign in to continue.' } }, 401);
+        }
+        c.set('auth', session.auth);
+        c.set('orgId', session.auth.orgId);
+        refreshedCookie = session.refreshedCookie;
       }
-      c.set('auth', session.auth);
-      c.set('orgId', session.auth.orgId);
+
+      // 3) Strict Content-Type enforcement on mutating routes (exempt removed /api/import so it 404s)
+      if (MUTATING_METHODS.has(method) && c.req.path !== '/api/import') {
+        const rawCt = c.req.header('content-type');
+        const mediaType = (rawCt || '').split(';')[0].trim().toLowerCase();
+        if (method === 'DELETE') {
+          if (rawCt && mediaType !== 'application/json') {
+            return c.json({ error: { code: 'unsupported_media_type', message: 'Requests must use Content-Type: application/json.' } }, 415);
+          }
+        } else if (c.req.path === '/api/sheets/upload') {
+          if (mediaType !== 'multipart/form-data') {
+            return c.json({ error: { code: 'unsupported_media_type', message: 'Upload photos as multipart/form-data.' } }, 415);
+          }
+        } else if (mediaType !== 'application/json') {
+          return c.json({ error: { code: 'unsupported_media_type', message: 'Requests must use Content-Type: application/json.' } }, 415);
+        }
+      }
+
       await next();
-      if (session.refreshedCookie) c.header('Set-Cookie', session.refreshedCookie, { append: true });
+      if (refreshedCookie) c.header('Set-Cookie', refreshedCookie, { append: true });
     });
   }
 
@@ -167,6 +241,7 @@ export function createApp(mode: AppMode) {
       return c.json(await auth.createInvite(c.env, c.req.raw, c.get('auth')!, body), 201);
     });
     app.delete('/api/invites/:id', async (c) => c.json(await auth.revokeInvite(c.env, c.get('auth')!, Number(c.req.param('id')))));
+    app.delete('/api/members/:userId', async (c) => c.json(await auth.removeMember(c.env, c.get('auth')!, Number(c.req.param('userId')))));
 
     // M4: Organization settings, programs & sites
     app.patch('/api/org/settings', async (c) => c.json(await orgLib.updateOrgSettings(c.env, c.get('auth')!, await c.req.json<UpdateOrgSettingsRequest>())));
@@ -175,14 +250,43 @@ export function createApp(mode: AppMode) {
     app.post('/api/org/sites', async (c) => c.json(await orgLib.createSite(c.env, c.get('auth')!, await c.req.json()), 201));
     app.patch('/api/org/sites/:id', async (c) => c.json(await orgLib.updateSite(c.env, c.get('auth')!, Number(c.req.param('id')), await c.req.json())));
 
-    // M7: Owner-only R2 backups
+    // M7: Owner-only R2 backups (+ staging-only restore)
     app.get('/api/org/backups', async (c) => {
-      if (c.get('auth')?.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only organization owners can view backups.');
+      requireOwner(c, mode, 'view backups');
       return c.json(await backup.listOrgBackups(c.env, c.get('orgId')));
     });
     app.post('/api/org/backup', async (c) => {
-      if (c.get('auth')?.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only organization owners can run backups.');
+      requireOwner(c, mode, 'run backups');
       return c.json(await backup.exportOrgBackup(c.env, c.get('orgId')), 201);
+    });
+    app.post('/api/org/backups/restore', async (c) => {
+      if (c.env.ALLOW_RESTORE !== 'true') {
+        return c.json({ error: { code: 'not_found', message: 'No such endpoint.' } }, 404);
+      }
+      requireOwner(c, mode, 'restore backups');
+      const orgId = c.get('orgId');
+      const body = await c.req.json<{ key?: string; payload?: backup.OrgBackupPayload }>().catch(() => ({} as { key?: string; payload?: backup.OrgBackupPayload }));
+      let payload: backup.OrgBackupPayload | null = null;
+      if (typeof body.key === 'string' && body.key.trim()) {
+        const cleanKey = body.key.trim();
+        const expectedPrefix = `backups/org/${orgId}/`;
+        if (!cleanKey.startsWith(expectedPrefix) || cleanKey.includes('..') || cleanKey.includes('\\') || !cleanKey.endsWith('.json')) {
+          throw new HttpError(400, 'invalid_backup_key', 'Backup key is not valid for this organization.');
+        }
+        const obj = await c.env.PHOTOS.get(cleanKey);
+        if (!obj) throw new HttpError(404, 'no_backup', 'Backup file not found.');
+        try {
+          payload = JSON.parse(await obj.text()) as backup.OrgBackupPayload;
+        } catch {
+          throw new HttpError(400, 'invalid_backup', 'Backup file is not valid JSON.');
+        }
+      } else if (body.payload) {
+        payload = body.payload;
+      } else {
+        throw new HttpError(400, 'invalid_backup', 'Provide a backup key or payload to restore.');
+      }
+      const res = await backup.restoreOrgBackup(c.env, orgId, payload);
+      return c.json({ ok: true, restored: res.restored });
     });
   }
 
@@ -246,9 +350,15 @@ export function createApp(mode: AppMode) {
     }
     const o = await c.env.PHOTOS.get(key);
     if (!o) return c.json({ error: { code: 'not_found', message: 'Photo not found' } }, 404);
+    const ct = (o.httpMetadata?.contentType || '').split(';')[0].trim().toLowerCase();
+    if (!ALLOWED_PHOTO_TYPES.has(ct)) {
+      return c.json({ error: { code: 'unsupported_media_type', message: 'Unsupported photo format.' } }, 415);
+    }
     return new Response(o.body, {
       headers: {
-        'Content-Type': o.httpMetadata?.contentType || 'image/jpeg',
+        'Content-Type': ct,
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': 'inline',
         'Cache-Control': mode === 'product' ? 'private, no-store' : 'private, max-age=86400',
       },
     });
@@ -265,9 +375,10 @@ export function createApp(mode: AppMode) {
       replied: `fu.status IN ('replied','closed') AND fu.severity IN ('call','urgent')`,
     };
     const counts = (await c.env.DB.prepare(`SELECT
-        SUM(status='open' AND severity IN ('call','urgent')) open, SUM(status='sent') sent,
-        SUM(status IN ('replied','closed') AND severity IN ('call','urgent')) replied, SUM(status='open' AND severity='watch') watch
-        FROM followups WHERE org_id=?`).bind(orgId).first()) as Record<string, number> | null;
+        SUM(fu.status='open' AND fu.severity IN ('call','urgent')) open, SUM(fu.status='sent') sent,
+        SUM(fu.status IN ('replied','closed') AND fu.severity IN ('call','urgent')) replied, SUM(fu.status='open' AND fu.severity='watch') watch
+        FROM followups fu JOIN kids k ON k.id=fu.kid_id AND k.org_id=fu.org_id
+        WHERE fu.org_id=? AND ${notPrivateKidSql('k')}`).bind(orgId).first()) as Record<string, number> | null;
     let items = await views.followupItems(c.env, orgId, where[status] ?? where.open);
     if (status === 'replied' || status === 'sent') items = items.sort((a, b) => (b.replied_at || b.sent_at || '').localeCompare(a.replied_at || a.sent_at || ''));
     return c.json({ counts: { open: counts?.open ?? 0, sent: counts?.sent ?? 0, replied: counts?.replied ?? 0, watch: counts?.watch ?? 0 }, items });
@@ -361,19 +472,15 @@ export function createApp(mode: AppMode) {
     return c.json(await testers.join(c.env, body));
   });
   app.get('/api/early-testers/count', async (c) => c.json(await testers.count(c.env)));
-  app.post('/api/import', async (c) => {
-    const form = await c.req.formData();
-    const file = form.get('file') as unknown as File | null;
-    if (!file) throw new HttpError(400, 'no_file', 'Attach a CSV file.');
-    return c.json(await signups.importCsv(c.env, c.get('orgId'), await file.text()));
-  });
 
-  // M4: CSV import with column-matching preview, duplicate detection, commit & 24h undo
+  // M4: CSV import with column-matching preview, duplicate detection, commit & 24h undo (owner-only in product mode)
   app.post('/api/imports/preview', async (c) => {
+    requireOwner(c, mode, 'import rosters');
     const body = await c.req.json<{ csv_text?: string; filename?: string; mapping?: ColumnMapping }>().catch(() => ({} as { csv_text?: string; filename?: string; mapping?: ColumnMapping }));
     return c.json(await imports.previewImport(c.env, c.get('orgId'), { csv_text: body.csv_text ?? '', filename: body.filename, mapping: body.mapping }));
   });
   app.post('/api/imports/commit', async (c) => {
+    requireOwner(c, mode, 'import rosters');
     const body = await c.req.json<{ csv_text?: string; filename?: string; mapping?: ColumnMapping; skip_rows?: number[] }>();
     return c.json(await imports.commitImport(c.env, c.get('orgId'), c.get('auth')?.userId ?? null, {
       csv_text: body.csv_text ?? '',
@@ -382,8 +489,14 @@ export function createApp(mode: AppMode) {
       skip_rows: body.skip_rows,
     }), 201);
   });
-  app.get('/api/imports', async (c) => c.json(await imports.listImports(c.env, c.get('orgId'))));
-  app.post('/api/imports/:id/undo', async (c) => c.json(await imports.undoImport(c.env, c.get('orgId'), Number(c.req.param('id')))));
+  app.get('/api/imports', async (c) => {
+    requireOwner(c, mode, 'view imports');
+    return c.json(await imports.listImports(c.env, c.get('orgId')));
+  });
+  app.post('/api/imports/:id/undo', async (c) => {
+    requireOwner(c, mode, 'undo imports');
+    return c.json(await imports.undoImport(c.env, c.get('orgId'), Number(c.req.param('id'))));
+  });
 
   app.get('/api/search', async (c) => c.json(await views.search(c.env, c.get('orgId'), c.req.query('q') || '')));
 
@@ -423,7 +536,21 @@ export function createApp(mode: AppMode) {
       const id = Number(ref.split(':')[1]);
       const s = await c.env.DB.prepare(`SELECT s.*, m.full_name fac FROM sessions s LEFT JOIN mentors m ON m.id=s.facilitator_mentor_id AND m.org_id=s.org_id WHERE s.id=? AND s.org_id=?`).bind(id, orgId).first<Record<string, any>>();
       if (!s) throw new HttpError(404, 'no_session', 'No such sheet.');
-      const rows = (await c.env.DB.prepare(`SELECT a.*, k.first_name, k.last_name FROM attendance a LEFT JOIN kids k ON k.id=a.kid_id AND k.org_id=a.org_id WHERE a.org_id=? AND a.session_id=? ORDER BY a.row_index`).bind(orgId, id).all()).results as Record<string, any>[];
+      const isPrivate = await isProgramPrivate(c.env, orgId, s.program_id, s.program);
+      if (isPrivate) {
+        const agg = (await c.env.DB.prepare(`SELECT COUNT(*) total, SUM(mark='present') p, SUM(mark='absent') a, SUM(mark='unclear') u FROM attendance WHERE org_id=? AND session_id=?`).bind(orgId, id).first()) as Record<string, number> | null;
+        const p = agg?.p ?? 0, a = agg?.a ?? 0, u = agg?.u ?? 0, total = agg?.total ?? 0;
+        return c.json({
+          ref,
+          title: `${s.site} · ${s.held_at}`,
+          value: `${total} lines`,
+          formula: `${p} here · ${a} missed · ${u} unclear. Private program: aggregate counts only, no names shown.`,
+          summary: 'Private program: aggregate counts only, no names shown.',
+          sessions: [],
+          records: [],
+        });
+      }
+      const rows = (await c.env.DB.prepare(`SELECT a.*, k.first_name, k.last_name FROM attendance a LEFT JOIN kids k ON k.id=a.kid_id AND k.org_id=a.org_id WHERE a.org_id=? AND a.session_id=? AND (a.kid_id IS NULL OR ${notPrivateKidSql('k')}) ORDER BY a.row_index`).bind(orgId, id).all()).results as Record<string, any>[];
       const p = rows.filter((r) => r.mark === 'present').length, a = rows.filter((r) => r.mark === 'absent').length, u = rows.filter((r) => r.mark === 'unclear').length;
       return c.json({ ref, title: `${s.site} · ${s.held_at}`, value: `${rows.length} lines`, formula: `${p} here · ${a} missed · ${u} unclear. Captured ${String(s.captured_at || '').slice(0, 16).replace('T', ' ')} by ${s.captured_by || 'staff'}.`, summary: '',
         sessions: [{ session_id: id, held_at: s.held_at, site: s.site, program: s.program, facilitator: s.fac, present: p, absent: a, unclear: u, rate: p + a ? Math.round((p / (p + a)) * 1000) / 10 : null, photo_url: s.photo_url }],
@@ -446,14 +573,16 @@ export function createApp(mode: AppMode) {
     return c.json({ id: Number(ins.meta.last_row_id), built_at: built });
   });
 
-  /* ---------- Integrations & exports ---------- */
+  /* ---------- Integrations & exports (owner-only in product mode) ---------- */
   app.get('/api/integrations', async (c) => c.json(await integrations.list(c.env, c.get('orgId'))));
   app.post('/api/integrations/:key/:verb', async (c) => c.json(await integrations.action(c.env, c.get('orgId'), c.req.param('key'), c.req.param('verb'))));
   app.get('/api/export/:name', async (c) => {
+    requireOwner(c, mode, 'export personal data');
     const f = await integrations.exportFile(c.env, c.get('orgId'), c.req.param('name'));
     return c.body(f.body, 200, { 'Content-Type': `${f.type}; charset=utf-8`, 'Content-Disposition': `attachment; filename="${f.filename}"` });
   });
   app.get('/api/calendar.ics', async (c) => {
+    requireOwner(c, mode, 'export calendars');
     const org = await orgLib.getOrg(c.env, c.get('orgId'));
     const name = isDemo(c.env) ? 'tidepath-sessions.ics' : `${org.slug}-sessions.ics`;
     return c.body(await integrations.calendar(c.env, c.get('orgId')), 200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
@@ -461,6 +590,13 @@ export function createApp(mode: AppMode) {
 
   /* ---------- Demo-only routes (absent in product mode) ---------- */
   if (mode === 'demo') {
+    app.post('/api/import', async (c) => {
+      const form = await c.req.formData();
+      const file = form.get('file') as unknown as File | null;
+      if (!file) throw new HttpError(400, 'no_file', 'Attach a CSV file.');
+      return c.json(await signups.importCsv(c.env, c.get('orgId'), await file.text()));
+    });
+
     app.get('/api/scenarios', async (c) => c.json(await listScenarios(c.env, c.get('orgId'))));
     app.post('/api/scenarios', async (c) => {
       const ipRl = await takeSlot(c.env.DB, 'scenarios:ip', await ipKey(c.req.raw), SCENARIO_IP.limit, SCENARIO_IP.windowSec);
@@ -495,7 +631,7 @@ export function createApp(mode: AppMode) {
     const org = await orgLib.getOrg(c.env, orgId);
     const ai = (await c.env.DB.prepare(`SELECT COUNT(*) n, COALESCE(SUM(cost_usd),0) usd FROM ai_calls WHERE org_id=?`).bind(orgId).first()) as Record<string, number> | null;
     const counts = (await c.env.DB.prepare(`SELECT
-      (SELECT COUNT(*) FROM kids WHERE org_id=? AND program!='counseling') kids,
+      (SELECT COUNT(*) FROM kids k WHERE k.org_id=? AND ${notPrivateKidSql('k')}) kids,
       (SELECT COUNT(*) FROM families WHERE org_id=?) families,
       (SELECT COUNT(*) FROM mentors WHERE org_id=?) mentors,
       (SELECT COUNT(*) FROM sessions WHERE org_id=?) sessions,
@@ -507,13 +643,18 @@ export function createApp(mode: AppMode) {
   app.get('/api/health', (c) => c.json({ ok: true, mode, today: todayISO(c.env) }));
   app.all('/api/*', (c) => c.json({ error: { code: 'not_found', message: 'No such endpoint.' } }, 404));
 
-  /* ---------- Public RFC 8058 One-Click Unsubscribe (no auth required) ---------- */
+  /* ---------- Public RFC 8058 One-Click Unsubscribe (GET confirms, POST mutates) ---------- */
   app.get('/unsubscribe/:token', async (c) => {
-    const res = await emailMsg.handleUnsubscribe(c.env, c.req.param('token'));
-    return c.html(emailMsg.renderUnsubscribeHtml(res.ok, res.orgName), res.ok ? 200 : 404);
+    const token = c.req.param('token');
+    const info = await emailMsg.lookupUnsubscribeToken(c.env, token);
+    return c.html(emailMsg.renderUnsubscribeConfirmHtml(token, info.ok, info.orgName, info.alreadyUnsubscribed), info.ok ? 200 : 404);
   });
   app.post('/unsubscribe/:token', async (c) => {
     const res = await emailMsg.handleUnsubscribe(c.env, c.req.param('token'));
+    const accept = c.req.header('accept') || '';
+    if (accept.includes('text/html')) {
+      return c.html(emailMsg.renderUnsubscribeHtml(res.ok, res.orgName), res.ok ? 200 : 404);
+    }
     return c.json({ ok: res.ok }, res.ok ? 200 : 404);
   });
 
@@ -524,8 +665,9 @@ const demoApp = createApp('demo');
 const productApp = createApp('product');
 
 export default {
-  fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    return (isDemo(env) ? demoApp : productApp).fetch(request, env, ctx);
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const res = await (isDemo(env) ? demoApp : productApp).fetch(request, env, ctx);
+    return applySecurityHeaders(res);
   },
   async queue(batch: MessageBatch<emailMsg.OutboundEmailJob>, env: Env) {
     await emailMsg.processOutboundBatch(batch, env);
@@ -546,7 +688,7 @@ export default {
       ctx.waitUntil((async () => {
         await pruneRateLimits(env.DB);
         await messaging.nudgeStale(env, auth.DEMO_ORG_ID);
-        const ids = ((await env.DB.prepare(`SELECT id FROM kids WHERE org_id=? AND status!='exited' AND program!='counseling'`).bind(auth.DEMO_ORG_ID).all()).results as { id: number }[]).map((r) => r.id);
+        const ids = ((await env.DB.prepare(`SELECT k.id FROM kids k WHERE k.org_id=? AND k.status!='exited' AND ${notPrivateKidSql('k')}`).bind(auth.DEMO_ORG_ID).all()).results as { id: number }[]).map((r) => r.id);
         if (ids.length) await refreshFollowups(env, auth.DEMO_ORG_ID, ids, { draft: true });
       })());
       return;
@@ -564,7 +706,7 @@ export default {
       for (const org of orgs) {
         if (localHour(org.time_zone || 'America/New_York', now) !== 6) continue;
         await messaging.nudgeStale(env, org.id);
-        const ids = ((await env.DB.prepare(`SELECT id FROM kids WHERE org_id=? AND status!='exited' AND program!='counseling'`).bind(org.id).all()).results as { id: number }[]).map((r) => r.id);
+        const ids = ((await env.DB.prepare(`SELECT k.id FROM kids k WHERE k.org_id=? AND k.status!='exited' AND ${notPrivateKidSql('k')}`).bind(org.id).all()).results as { id: number }[]).map((r) => r.id);
         if (ids.length) await refreshFollowups(env, org.id, ids, { draft: true });
       }
     })());

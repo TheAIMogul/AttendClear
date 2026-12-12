@@ -134,6 +134,7 @@ export const api = {
   team: () => get<TeamResponse>('/api/org/team'),
   createInvite: (body: { email: string; role: InviteRole }) => post<TeamInvite>('/api/invites', body),
   revokeInvite: (id: number) => req<{ ok: true }>('DELETE', `/api/invites/${id}`),
+  removeMember: (userId: number) => req<{ ok: true }>('DELETE', `/api/members/${userId}`),
   previewInvite: (token: string) => get<InvitePreviewResponse>(`/api/invites/preview${qs({ token })}`),
   acceptInvite: (body: { token: string; name?: string }) => post<AuthSessionResponse>('/api/invites/accept', body),
 

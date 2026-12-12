@@ -3,6 +3,7 @@
 import type { ImportResult, Lang, SignupForm, SignupResult } from '../../shared/types';
 import { decide } from './ai';
 import { getOrg } from './org';
+import { notPrivateKidSql } from './privacy';
 import { type Env, HttpError, isDemo, nameScore, normalize, nowISO, todayISO } from './util';
 
 type Row = Record<string, any>;
@@ -10,7 +11,7 @@ const digits = (s: string | null | undefined) => String(s || '').replace(/\D/g, 
 
 async function resolveMany(env: Env, orgId: number, forms: SignupForm[]) {
   const fams = (await env.DB.prepare(`SELECT f.id, f.household_name, f.primary_contact_name, f.phone, f.language, f.neighborhood FROM families f WHERE f.org_id=?`).bind(orgId).all()).results as Row[];
-  const kids = (await env.DB.prepare(`SELECT id, family_id, first_name, last_name, preferred_name, grade, school FROM kids WHERE org_id=? AND program!='counseling'`).bind(orgId).all()).results as Row[];
+  const kids = (await env.DB.prepare(`SELECT k.id, k.family_id, k.first_name, k.last_name, k.preferred_name, k.grade, k.school FROM kids k WHERE k.org_id=? AND ${notPrivateKidSql('k')}`).bind(orgId).all()).results as Row[];
   const famAliases = (await env.DB.prepare(`SELECT entity_id, raw_text FROM aliases WHERE org_id=? AND entity='family'`).bind(orgId).all()).results as Row[];
   const blocks = forms.map((f, i) => {
     const g = `${f.guardian_first} ${f.guardian_last}`.trim();

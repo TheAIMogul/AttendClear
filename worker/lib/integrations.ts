@@ -3,6 +3,7 @@
 import type { Integration } from '../../shared/types';
 import { getOrg } from './org';
 import { currentQuarter } from './periods';
+import { notPrivateKidSql, notPrivateOnlyFamilySql, notPrivateSessionSql } from './privacy';
 import { type Env, HttpError, isDemo, nowISO, programLabel, shortSite, todayISO, LANG_NAME } from './util';
 
 type Row = Record<string, any>;
@@ -22,7 +23,14 @@ export async function list(env: Env, orgId: number): Promise<Integration[]> {
   return rows.map((r) => ({ key: r.key, name: r.name, kind: r.kind, status: r.status, mode: r.mode, detail: r.detail, last_sync_at: r.last_sync_at, last_result: r.last_result, actions: ACTIONS[r.key] || [] }));
 }
 
-const csv = (rows: (string | number | null)[][]) => rows.map((r) => r.map((v) => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(',')).join('\n') + '\n';
+/** Neutralizes spreadsheet formula injection (=, +, -, @, tab, CR) and quotes RFC 4180 CSV cells. */
+export function csvCell(v: string | number | null | undefined): string {
+  let s = v === null || v === undefined ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+const csv = (rows: (string | number | null)[][]) => rows.map((r) => r.map((v) => csvCell(v)).join(',')).join('\n') + '\n';
 
 export async function exportFile(env: Env, orgId: number, name: string): Promise<{ body: string; type: string; filename: string }> {
   const org = await getOrg(env, orgId);
@@ -35,7 +43,7 @@ export async function exportFile(env: Env, orgId: number, name: string): Promise
       JOIN sessions s ON s.id=a.session_id AND s.org_id=a.org_id
       JOIN kids k ON k.id=a.kid_id AND k.org_id=a.org_id
       JOIN families f ON f.id=k.family_id AND f.org_id=k.org_id
-      WHERE a.org_id=? AND s.program!='counseling' AND s.status='confirmed'
+      WHERE a.org_id=? AND ${notPrivateSessionSql('s')} AND ${notPrivateKidSql('k')} AND s.status='confirmed'
       ORDER BY s.held_at, s.site, a.row_index`).bind(orgId).all()).results as Row[];
     await env.DB.prepare(`UPDATE integrations SET last_sync_at=?, last_result=? WHERE org_id=? AND key='sheets'`).bind(nowISO(env, org.time_zone), `Exported ${new Set(rows.map((r) => r.first_name + r.last_name)).size} kids, ${rows.length} attendance lines`, orgId).run();
     return { filename: `${prefix}-program-tracker-${q.key}.csv`, type: 'text/csv', body: csv([['Date', 'Program', 'Site', 'Kid', 'Grade', 'School', 'Mark', 'Written on sheet as', 'Match', 'Family', 'Guardian', 'Phone', 'Language', 'Mentor'],
@@ -46,8 +54,17 @@ export async function exportFile(env: Env, orgId: number, name: string): Promise
     return { filename: `${prefix}-volunteer-hours-${q.key}.csv`, type: 'text/csv', body: csv([['Date', 'Volunteer', 'Hours', 'Site', 'Program', 'Reported via', 'Reported at', 'Counted', 'Note'], ...rows.map((h) => [h.held_on, h.full_name, h.hours, h.site ? shortSite(env, h.site) : 'Event', h.program, h.source, h.reported_at, h.superseded_by ? 'no' : 'yes', h.superseded_by ? 'Reported twice, counted once' : h.note ?? h.raw_text])]) };
   }
   if (name === 'messages.csv') {
-    const rows = (await env.DB.prepare(`SELECT ms.*, f.household_name FROM messages ms JOIN families f ON f.id=ms.family_id AND f.org_id=ms.org_id WHERE ms.org_id=? ORDER BY ms.created_at`).bind(orgId).all()).results as Row[];
-    return { filename: `${prefix}-messages.csv`, type: 'text/csv', body: csv([['Time', 'Direction', 'Channel', 'Family', 'To', 'Provider id', 'Status', 'Message'], ...rows.map((m) => [m.created_at, m.direction, m.channel, m.household_name, m.to_number, m.provider_message_id, m.status, m.body])]) };
+    const rows = (await env.DB.prepare(`SELECT ms.*, f.household_name
+      FROM messages ms
+      JOIN families f ON f.id=ms.family_id AND f.org_id=ms.org_id
+      WHERE ms.org_id=?
+        AND ${notPrivateOnlyFamilySql('f')}
+        AND (ms.followup_id IS NULL OR EXISTS (
+          SELECT 1 FROM followups fu JOIN kids k ON k.id=fu.kid_id AND k.org_id=fu.org_id
+          WHERE fu.id=ms.followup_id AND fu.org_id=ms.org_id AND ${notPrivateKidSql('k')}
+        ))
+      ORDER BY ms.created_at`).bind(orgId).all()).results as Row[];
+    return { filename: `${prefix}-messages.csv`, type: 'text/csv', body: csv([['Time', 'Direction', 'Channel', 'Family', 'To', 'Provider id', 'Status', 'Message'], ...rows.map((m) => [m.created_at, m.direction, m.channel, m.household_name, m.to_number || m.to_email, m.provider_message_id, m.status, m.body])]) };
   }
   if (name === 'audience.csv') {
     const rows = await audience(env, orgId);
@@ -57,7 +74,7 @@ export async function exportFile(env: Env, orgId: number, name: string): Promise
 }
 
 async function audience(env: Env, orgId: number) {
-  const fams = (await env.DB.prepare(`SELECT f.*, GROUP_CONCAT(DISTINCT k.program) progs, GROUP_CONCAT(DISTINCT k.site) sites FROM families f JOIN kids k ON k.family_id=f.id AND k.org_id=f.org_id WHERE f.org_id=? AND k.program!='counseling' GROUP BY f.id`).bind(orgId).all()).results as Row[];
+  const fams = (await env.DB.prepare(`SELECT f.*, GROUP_CONCAT(DISTINCT k.program) progs, GROUP_CONCAT(DISTINCT k.site) sites FROM families f JOIN kids k ON k.family_id=f.id AND k.org_id=f.org_id WHERE f.org_id=? AND ${notPrivateKidSql('k')} GROUP BY f.id`).bind(orgId).all()).results as Row[];
   return fams.map((f) => { const [first, ...rest] = String(f.primary_contact_name).split(' '); return { email: f.email || '', phone: f.phone, first, last: rest.join(' '), lang: LANG_NAME[f.language], tags: [`lang:${f.language}`, ...String(f.progs || '').split(',').filter(Boolean).map((p) => `program:${p}`), ...String(f.sites || '').split(',').filter(Boolean).map((s) => `site:${shortSite(env, s)}`)] }; });
 }
 
@@ -73,7 +90,7 @@ export async function calendar(env: Env, orgId: number): Promise<string> {
     ];
     for (const s of series) lines.push('BEGIN:VEVENT', `UID:${s.start}-${s.time}@attendclear`, `DTSTAMP:20260923T120000Z`, `DTSTART;TZID=America/New_York:${s.start.replace(/-/g, '')}T${s.time}`, `DTEND;TZID=America/New_York:${s.start.replace(/-/g, '')}T${s.end}`, `RRULE:${s.rule}`, `SUMMARY:${s.name}`, 'END:VEVENT');
   } else {
-    const sessions = (await env.DB.prepare(`SELECT id, program, site, held_at, start_time FROM sessions WHERE org_id=? AND status='confirmed' ORDER BY held_at DESC LIMIT 60`).bind(orgId).all()).results as Row[];
+    const sessions = (await env.DB.prepare(`SELECT s.id, s.program, s.site, s.held_at, s.start_time FROM sessions s WHERE s.org_id=? AND s.status='confirmed' AND ${notPrivateSessionSql('s')} ORDER BY s.held_at DESC LIMIT 60`).bind(orgId).all()).results as Row[];
     for (const s of sessions) {
       const d = String(s.held_at).replace(/-/g, '');
       const hhmm = String(s.start_time || '16:00').replace(':', '');

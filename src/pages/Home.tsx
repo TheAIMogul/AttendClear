@@ -88,24 +88,78 @@ export default function Home() {
 
       <main className="home-wrap">
         <section className="home-hero">
-          <span className="pill wash" style={{ height: 32, padding: '0 14px' }}>For youth programs</span>
-          <h1>Paper sign-in sheets in. Family calls and funder reports out.</h1>
-          <p className="home-lede">
-            Snap a photo after each session. AttendClear reads every row, flags kids who start slipping, drafts check-ins in each family's language, and links every report number to its sheet.
-          </p>
-          <div className="home-ctas">
-            <a className="btn dark lg" href={DEMO_URL} target="_blank" rel="noreferrer">
-              Try the live demo
-            </a>
-            <Link className="btn ghost lg" to={signedIn ? '/today' : '/signin'}>
-              {signedIn ? 'Open your workspace' : 'Sign in'}
-            </Link>
+          <div className="home-hero-copy">
+            <span className="pill wash" style={{ height: 32, padding: '0 14px' }}>For youth programs</span>
+            <h1>Paper sign-in sheets in. Family calls and funder reports out.</h1>
+            <p className="home-lede">
+              Snap a photo after each session. AttendClear reads every row, flags kids who start slipping, drafts check-ins in each family's language, and links every report number to its sheet.
+            </p>
+            <div className="home-ctas">
+              <a className="btn dark lg" href={DEMO_URL} target="_blank" rel="noreferrer">
+                Try the live demo
+              </a>
+              <Link className="btn ghost lg" to={signedIn ? '/today' : '/signin'}>
+                {signedIn ? 'Open your workspace' : 'Sign in'}
+              </Link>
+            </div>
+            <div className="home-trust">
+              <span><Icon name="check" />QR roster sheets or phone tap</span>
+              <span><Icon name="check" />English, Spanish, and Haitian Creole</span>
+              <span><Icon name="check" />Every report figure linked to its photo</span>
+            </div>
           </div>
-          <div className="home-trust">
-            <span><Icon name="check" />QR roster sheets or phone tap</span>
-            <span><Icon name="check" />English, Spanish, and Haitian Creole</span>
-            <span><Icon name="check" />Every report figure linked to its photo</span>
-          </div>
+
+          <aside className="card white home-preview" aria-label="Sample workflow preview">
+            <div className="home-prev-head">
+              <div>
+                <div className="home-prev-org">Oakridge Youth</div>
+                <div className="sub" style={{ fontSize: 13 }}>After-school mentoring · Wednesday</div>
+              </div>
+              <span className="pill wash">Sample</span>
+            </div>
+
+            <div className="home-prev-step">
+              <div className="home-prev-label">
+                <span className="home-prev-dot" />
+                <span>01 · Sheet read from photo</span>
+              </div>
+              <div className="home-prev-rows">
+                <div className="home-prev-row">
+                  <span>Elena Morales</span>
+                  <span className="home-prev-mark ok">Here</span>
+                </div>
+                <div className="home-prev-row">
+                  <span>Devon Brooks</span>
+                  <span className="home-prev-mark ok">Here</span>
+                </div>
+                <div className="home-prev-row">
+                  <span>Mateo Cruz</span>
+                  <span className="home-prev-mark miss">Missed 2</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="home-prev-step">
+              <div className="home-prev-label">
+                <span className="home-prev-dot" />
+                <span>02 · Check-in drafted in Spanish</span>
+              </div>
+              <div className="home-prev-draft">
+                "Hola Carmen, extrañamos a Mateo esta semana en Oakridge Youth. ¿Todo bien en casa? Nos encantaría verlo el próximo miércoles."
+              </div>
+            </div>
+
+            <div className="home-prev-foot">
+              <div>
+                <div className="home-prev-stat num">91%</div>
+                <div className="sub" style={{ fontSize: 12.5 }}>Quarter attendance</div>
+              </div>
+              <div className="home-prev-trace">
+                <Icon name="check" />
+                <span>100% linked to sheet photos</span>
+              </div>
+            </div>
+          </aside>
         </section>
 
         <section className="home-sec" aria-labelledby="how-heading">
@@ -211,13 +265,15 @@ export default function Home() {
                     <textarea rows={3} value={f.notes} onChange={(e) => set('notes', e.target.value)} placeholder="Paper sign-in sheets, spreadsheets, or another tool" />
                   </label>
                   <input className="hp" tabIndex={-1} autoComplete="off" aria-hidden="true" value={f.website} onChange={(e) => set('website', e.target.value)} name="website" />
-                  <Turnstile action="early_access" onToken={setTurnstileToken} resetKey={turnstileReset} />
-                  {err && <div className="notice bad" role="alert" style={{ margin: 0 }}>{err}</div>}
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginTop: 4 }}>
-                    <button className="btn dark lg" type="submit" disabled={busy}>
-                      {busy ? <><span className="spin" />Saving…</> : 'Request early access'}
-                    </button>
-                    <span className="sub" style={{ fontSize: 13 }}>We only use this to follow up about AttendClear. No spam.</span>
+                  <div className="home-ea-submit">
+                    <Turnstile action="early_access" onToken={setTurnstileToken} resetKey={turnstileReset} />
+                    {err && <div className="notice bad" role="alert" style={{ margin: 0 }}>{err}</div>}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                      <button className="btn dark lg" type="submit" disabled={busy}>
+                        {busy ? <><span className="spin" />Saving…</> : 'Request early access'}
+                      </button>
+                      <span className="sub" style={{ fontSize: 13 }}>We only use this to follow up about AttendClear. No spam.</span>
+                    </div>
                   </div>
                 </form>
               </>

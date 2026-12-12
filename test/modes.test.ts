@@ -8,7 +8,17 @@ import type { Env } from '../worker/lib/util';
 const baseEnv = env as unknown as Env;
 
 async function callWorker(path: string, init: RequestInit = {}, mode: string | undefined) {
-  const req = new Request(`https://example.test${path}`, init);
+  const method = (init.method || 'GET').toUpperCase();
+  const headers = new Headers(init.headers);
+  let body = init.body;
+  if (method !== 'GET' && method !== 'HEAD') {
+    if (!headers.has('Origin')) headers.set('Origin', 'https://example.test');
+    if (method !== 'DELETE' && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+      if (body === undefined) body = '{}';
+    }
+  }
+  const req = new Request(`https://example.test${path}`, { ...init, method, headers, ...(body !== undefined ? { body } : {}) });
   const ctx = createExecutionContext();
   const res = await worker.fetch(req, { ...baseEnv, APP_MODE: mode } as Env, ctx);
   await waitOnExecutionContext(ctx);
