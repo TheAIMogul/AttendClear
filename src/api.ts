@@ -8,6 +8,8 @@ import type {
   OrgSettingsResponse, UpdateOrgSettingsRequest, ProgramItem, SiteItem,
   ColumnMapping, ImportPreviewResponse, ImportCommitResponse, ImportBatch, ImportUndoResponse,
   CreateKidRequest, CreateKidResponse, ExitKidRequest,
+  PrintableSheet, CreatePrintableSheetRequest, WorkflowReadStartResponse, SheetStatusResponse,
+  RosterKidItem, ManualAttendanceRequest, ManualAttendanceResponse,
 } from '../shared/types'
 
 export class ApiError extends Error {
@@ -64,7 +66,12 @@ export type TesterForm = {
 export const api = {
   week: () => get<WeekResponse>('/api/week'),
   samples: () => get<SampleSheet[]>('/api/sheets/samples'),
-  upload: (file: File) => { const f = new FormData(); f.append('photo', file); return post<UploadResponse>('/api/sheets/upload', f) },
+  upload: (file: File, qrPayload?: string | null) => {
+    const f = new FormData()
+    f.append('photo', file)
+    if (qrPayload) f.append('qr_payload', qrPayload)
+    return post<UploadResponse>('/api/sheets/upload', f)
+  },
   capture: (key: string) => post<UploadResponse>(`/api/sheets/samples/${encodeURIComponent(key)}/capture`),
   read: (id: number) => post<ReadResponse>(`/api/sheets/${id}/read`),
   confirm: (id: number, body: ConfirmRequest) => post<ConfirmResponse>(`/api/sheets/${id}/confirm`, body),
@@ -143,6 +150,16 @@ export const api = {
   // M4: roster CRUD
   createKid: (body: CreateKidRequest) => post<CreateKidResponse>('/api/kids', body),
   exitKid: (id: number, body: ExitKidRequest = {}) => post<EditResponse>(`/api/kids/${id}/exit`, body),
+
+  // M5: durable sheet read workflow, printable QR sheets & manual attendance
+  startReadWorkflow: (id: number) => post<WorkflowReadStartResponse>(`/api/sheets/${id}/read-workflow`),
+  sheetStatus: (id: number) => get<SheetStatusResponse>(`/api/sheets/${id}/status`),
+  createPrintableSheet: (body: CreatePrintableSheetRequest) => post<PrintableSheet>('/api/sheets/printable', body),
+  listPrintableSheets: () => get<PrintableSheet[]>('/api/sheets/printable'),
+  getPrintableSheet: (id: number) => get<PrintableSheet>(`/api/sheets/printable/${id}`),
+  sessionRoster: (p: { program_id?: number; site_id?: number } = {}) =>
+    get<RosterKidItem[]>(`/api/sessions/roster${qs({ program_id: p.program_id ? String(p.program_id) : undefined, site_id: p.site_id ? String(p.site_id) : undefined })}`),
+  createManualSession: (body: ManualAttendanceRequest) => post<ManualAttendanceResponse>('/api/sessions/manual', body),
 }
 
 export function errMsg(e: unknown): string {

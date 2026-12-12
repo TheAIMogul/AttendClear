@@ -170,7 +170,11 @@ export async function week(env: Env, orgId: number, staffName?: string): Promise
   const days: WeekResponse['days'] = [];
   let sheetsIn = 0, sheetsExpected = 0;
   let snapPending: { label: string; detail: string; sample_key: string | null } | null = null;
-  for (let i = 0; i < 5; i++) {
+  const sat = addDays(range.start, 5);
+  const sun = addDays(range.start, 6);
+  const includeWeekend = !isDemo(env) && (today === sat || today === sun || sessions.some((s) => s.held_at === sat || s.held_at === sun));
+  const dayCount = includeWeekend ? 7 : 5;
+  for (let i = 0; i < dayCount; i++) {
     const date = addDays(range.start, i);
     const list: WeekSession[] = [];
     for (const s of sessions.filter((x) => x.held_at === date)) {

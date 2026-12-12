@@ -1,6 +1,7 @@
 {
   "extends": "../tsconfig.worker.json",
   "compilerOptions": {
+    "lib": ["ES2023", "ESNext.Disposable"],
     "types": ["../worker-configuration.d.ts", "@cloudflare/vitest-plugin/types"]
   },
   "include": ["./**/*.ts", "../worker/**/*.ts", "../shared/**/*.ts"]

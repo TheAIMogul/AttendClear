@@ -1,5 +1,8 @@
 import { Hono, type Context } from 'hono';
-import type { ColumnMapping, ConfirmRequest, CreateKidRequest, ExitKidRequest, FollowupItem, Lang, Mark, UpdateOrgSettingsRequest } from '../shared/types';
+import type {
+  ColumnMapping, ConfirmRequest, CreateKidRequest, CreatePrintableSheetRequest, ExitKidRequest, FollowupItem, Lang,
+  ManualAttendanceRequest, Mark, UpdateOrgSettingsRequest,
+} from '../shared/types';
 import { SEED_STATEMENTS } from './seed/seed-sql';
 import * as auth from './lib/auth';
 import { refreshFollowups, draftMessage, featuresFor } from './lib/followups';
@@ -8,6 +11,7 @@ import * as imports from './lib/imports';
 import * as integrations from './lib/integrations';
 import * as messaging from './lib/messaging';
 import * as orgLib from './lib/org';
+import * as printable from './lib/printable';
 import { DEMO_RESET, EARLY_TESTER_IP, SCENARIO_GLOBAL, SCENARIO_IP, SIGNUP_IP, ipKey, pruneRateLimits, takeSlot } from './lib/ratelimit';
 import * as roster from './lib/roster';
 import { buildScenario, listScenarios, sheetSvg } from './lib/scenario';
@@ -16,6 +20,8 @@ import * as signups from './lib/signups';
 import * as testers from './lib/testers';
 import { type AppMode, type Env, HttpError, RateLimitError, isDemo, localHour, nowISO, todayISO } from './lib/util';
 import * as views from './lib/views';
+
+export { SheetReadWorkflow } from './workflows/sheet-read';
 
 type App = {
   Bindings: Env;
@@ -166,16 +172,48 @@ export function createApp(mode: AppMode) {
   /* ---------- Today ---------- */
   app.get('/api/week', async (c) => c.json(await views.week(c.env, c.get('orgId'), staffDisplayName(c, mode))));
 
-  /* ---------- Snap ---------- */
+  /* ---------- Snap, Printable QR Sheets & Manual Attendance ---------- */
   if (mode === 'demo') {
     app.get('/api/sheets/samples', async (c) => c.json(await sheets.samples(c.env, c.get('orgId'))));
     app.post('/api/sheets/samples/:key/capture', async (c) => c.json(await sheets.captureSample(c.env, c.get('orgId'), origin(c), c.req.param('key'))));
   }
+  app.post('/api/sheets/printable', async (c) => c.json(await printable.createPrintableSheet(c.env, c.get('orgId'), await c.req.json<CreatePrintableSheetRequest>(), staffDisplayName(c, mode)), 201));
+  app.get('/api/sheets/printable', async (c) => c.json(await printable.listPrintableSheets(c.env, c.get('orgId'))));
+  app.get('/api/sheets/printable/:id', async (c) => c.json(await printable.getPrintableSheet(c.env, c.get('orgId'), Number(c.req.param('id')))));
+  app.get('/api/sessions/roster', async (c) => {
+    const pid = c.req.query('program_id');
+    const sid = c.req.query('site_id');
+    return c.json(await printable.getSessionRoster(c.env, c.get('orgId'), {
+      program_id: pid ? Number(pid) : undefined,
+      site_id: sid ? Number(sid) : undefined,
+    }));
+  });
+  app.post('/api/sessions/manual', async (c) => c.json(await printable.createManualSession(c.env, c.get('orgId'), await c.req.json<ManualAttendanceRequest>(), staffDisplayName(c, mode)), 201));
   app.post('/api/sheets/upload', async (c) => {
     const form = await c.req.formData();
-    return c.json(await sheets.upload(c.env, c.get('orgId'), form.get('photo') as unknown as File, staffDisplayName(c, mode)));
+    const qrRaw = form.get('qr_payload');
+    const qrPayload = typeof qrRaw === 'string' ? qrRaw : null;
+    return c.json(await sheets.upload(c.env, c.get('orgId'), form.get('photo') as unknown as File, staffDisplayName(c, mode), qrPayload));
   });
   app.post('/api/sheets/:id/read', async (c) => c.json(await sheets.read(c.env, c.get('orgId'), origin(c), Number(c.req.param('id')))));
+  app.post('/api/sheets/:id/read-workflow', async (c) => {
+    const orgId = c.get('orgId');
+    const id = Number(c.req.param('id'));
+    const s = await c.env.DB.prepare(`SELECT id, status, workflow_id, read_json FROM sessions WHERE id=? AND org_id=?`).bind(id, orgId).first<{ id: number; status: string; workflow_id: string | null; read_json: string | null }>();
+    if (!s) throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+    if (s.status === 'read' || s.status === 'confirmed') {
+      return c.json({ session_id: id, workflow_id: s.workflow_id || `cached-${id}`, status: 'complete' as const });
+    }
+    const workflowId = `sheet-${orgId}-${id}-${Date.now()}`;
+    await c.env.SHEET_READ_WORKFLOW.create({
+      id: workflowId,
+      params: { orgId, sessionId: id, origin: origin(c) },
+    });
+    await c.env.DB.prepare(`UPDATE sessions SET workflow_id=?, workflow_status='running', workflow_error=NULL WHERE id=? AND org_id=?`)
+      .bind(workflowId, id, orgId).run();
+    return c.json({ session_id: id, workflow_id: workflowId, status: 'running' as const });
+  });
+  app.get('/api/sheets/:id/status', async (c) => c.json(await sheets.getSheetStatus(c.env, c.get('orgId'), Number(c.req.param('id')))));
   app.post('/api/sheets/:id/confirm', async (c) => c.json(await sheets.confirm(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json<ConfirmRequest>(), staffDisplayName(c, mode))));
   app.get('/api/sheets/:id/image.svg', async (c) => c.body(await sheetSvg(c.env, c.get('orgId'), Number(c.req.param('id'))), 200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': mode === 'product' ? 'private, no-store' : 'public, max-age=300' }));
   app.get('/api/photos/*', async (c) => {

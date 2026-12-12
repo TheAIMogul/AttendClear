@@ -1,13 +1,25 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
-import type { ConfirmResponse, ConfirmRow, LiveSummary, Mark, MentorListItem, Program, ReadResponse, ReadRow, Ripple } from '../../shared/types'
+import type {
+  ConfirmResponse,
+  ConfirmRow,
+  LiveSummary,
+  Mark,
+  MentorListItem,
+  OrgSettingsResponse,
+  Program,
+  ReadResponse,
+  ReadRow,
+  Ripple,
+} from '../../shared/types'
 import { api, errMsg } from '../api'
 import { useApp } from '../components/AppContext'
-import { Lightbox, PhotoWithBox } from '../components/Photo'
 import { MiniFlow } from '../components/Explainer'
+import { Lightbox, PhotoWithBox } from '../components/Photo'
 import { CountTo, RippleRow } from '../components/Ripple'
 import { ErrorState, Icon, Seg, Shimmer } from '../components/ui'
 import { PROGRAM, SEV, firstName, fmtDow, gradeLabel, hrs, plural, prob, probNum, secs, word } from '../format'
+import { IS_DEMO } from '../mode'
 
 /* one read per session, even under StrictMode double effects */
 const readCache = new Map<number, Promise<ReadResponse>>()
@@ -20,6 +32,9 @@ function readOnce(id: number) {
   }
   return p
 }
+
+/* prevent duplicate workflow triggers under StrictMode double effects */
+const workflowStarted = new Set<number>()
 
 interface Answer { action?: 'accept' | 'new' | 'skip'; kid_id?: number | null; first?: string; last?: string; mark?: Mark }
 
@@ -55,9 +70,10 @@ export default function SnapReview() {
   const loc = useLocation()
   const nav = useNavigate()
   const { refreshCounts } = useApp()
-  const st = (loc.state ?? {}) as { photo_url?: string; upload_ms?: number }
+  const st = (loc.state ?? {}) as { photo_url?: string; upload_ms?: number; qr_matched?: boolean }
 
   const [read, setRead] = useState<ReadResponse | null>(null)
+  const [qrMatched, setQrMatched] = useState(Boolean(st.qr_matched))
   const [err, setErr] = useState<unknown>(null)
   const [elapsed, setElapsed] = useState(0)
   const [tab, setTab] = useState<Tab>('needs')
@@ -66,6 +82,7 @@ export default function SnapReview() {
   const [header, setHeader] = useState<{ program: Program; site: string; held_at: string; facilitator: string; facilitator_mentor_id: number | null } | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
   const [mentors, setMentors] = useState<MentorListItem[] | null>(null)
+  const [orgSettings, setOrgSettings] = useState<OrgSettingsResponse | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveErr, setSaveErr] = useState<string | null>(null)
   const [done, setDone] = useState<ConfirmResponse | null>(null)
@@ -76,29 +93,120 @@ export default function SnapReview() {
   const t0 = useRef(0)
 
   useEffect(() => {
+    if (IS_DEMO) return
+    api.orgSettings().then(setOrgSettings, () => {})
+  }, [])
+
+  const progLabel = useCallback((slug: string) => {
+    const found = orgSettings?.programs.find((p) => p.slug === slug || p.name === slug)
+    return found?.name ?? PROGRAM[slug] ?? slug
+  }, [orgSettings])
+
+  const programChoices = useMemo(() => {
+    if (IS_DEMO || !orgSettings?.programs.length) {
+      return Object.entries(PROGRAM).map(([slug, name]) => ({ slug, name }))
+    }
+    const list = orgSettings.programs.filter((p) => !p.archived_at).map((p) => ({ slug: p.slug, name: p.name }))
+    if (header && !list.some((p) => p.slug === header.program || p.name === header.program)) {
+      list.push({ slug: header.program, name: progLabel(header.program) })
+    }
+    return list
+  }, [orgSettings, header, progLabel])
+
+  const applyRead = useCallback((r: ReadResponse) => {
+    setRead(r)
+    setHeader({ program: r.header.program, site: r.header.site, held_at: r.header.held_at, facilitator: r.header.facilitator, facilitator_mentor_id: r.header.facilitator_mentor_id })
+    const init: Record<number, Answer> = {}
+    for (const row of r.rows) {
+      if (row.decision === 'auto' && row.best) init[row.row_index] = { action: 'accept', kid_id: row.best.kid_id, mark: row.mark_question ? undefined : row.mark }
+      else if (row.decision === 'new') { const n = splitName(row.raw_text); init[row.row_index] = { first: n.first, last: n.last } }
+    }
+    setAnswers(init)
+    if (!r.rows.some(isNeed)) setTab('matched')
+  }, [])
+
+  useEffect(() => {
     if (!id) return
     let live = true
     t0.current = performance.now()
     setErr(null)
     const tick = setInterval(() => setElapsed(performance.now() - t0.current), 100)
-    readOnce(id).then(
-      (r) => {
+
+    if (IS_DEMO) {
+      readOnce(id).then(
+        (r) => {
+          if (!live) return
+          clearInterval(tick)
+          applyRead(r)
+        },
+        (e) => { if (live) { clearInterval(tick); setErr(e) } },
+      )
+      return () => { live = false; clearInterval(tick) }
+    }
+
+    let pollTimer: ReturnType<typeof setTimeout> | undefined
+
+    const pollStatus = async () => {
+      try {
+        const s = await api.sheetStatus(id)
+        if (!live) return
+        if (s.qr_matched) setQrMatched(true)
+        if (s.workflow_status === 'complete' && s.read) {
+          clearInterval(tick)
+          applyRead(s.read)
+          return
+        }
+        if (s.status === 'read' && s.read) {
+          clearInterval(tick)
+          applyRead(s.read)
+          return
+        }
+        if (s.workflow_status === 'errored') {
+          clearInterval(tick)
+          setErr(new Error(s.workflow_error || 'Reading stopped before finishing. Try again.'))
+          return
+        }
+        pollTimer = setTimeout(() => { void pollStatus() }, 1200)
+      } catch (e) {
         if (!live) return
         clearInterval(tick)
-        setRead(r)
-        setHeader({ program: r.header.program, site: r.header.site, held_at: r.header.held_at, facilitator: r.header.facilitator, facilitator_mentor_id: r.header.facilitator_mentor_id })
-        const init: Record<number, Answer> = {}
-        for (const row of r.rows) {
-          if (row.decision === 'auto' && row.best) init[row.row_index] = { action: 'accept', kid_id: row.best.kid_id, mark: row.mark_question ? undefined : row.mark }
-          else if (row.decision === 'new') { const n = splitName(row.raw_text); init[row.row_index] = { first: n.first, last: n.last } }
+        setErr(e)
+      }
+    }
+
+    const start = async () => {
+      try {
+        const current = await api.sheetStatus(id)
+        if (!live) return
+        if (current.qr_matched) setQrMatched(true)
+        if ((current.workflow_status === 'complete' || current.status === 'read') && current.read) {
+          clearInterval(tick)
+          applyRead(current.read)
+          return
         }
-        setAnswers(init)
-        if (!r.rows.some(isNeed)) setTab('matched')
-      },
-      (e) => { if (live) { clearInterval(tick); setErr(e) } },
-    )
-    return () => { live = false; clearInterval(tick) }
-  }, [id, attempt])
+        if (current.workflow_status !== 'running' && current.workflow_status !== 'queued') {
+          if (!workflowStarted.has(id)) {
+            workflowStarted.add(id)
+            await api.startReadWorkflow(id)
+          }
+        }
+        if (!live) return
+        pollTimer = setTimeout(() => { void pollStatus() }, 1200)
+      } catch (e) {
+        if (!live) return
+        workflowStarted.delete(id)
+        clearInterval(tick)
+        setErr(e)
+      }
+    }
+
+    void start()
+    return () => {
+      live = false
+      clearInterval(tick)
+      clearTimeout(pollTimer)
+    }
+  }, [id, attempt, applyRead])
 
   useEffect(() => {
     if (editing === 'lead' && !mentors) api.mentors().then(setMentors, () => setMentors([]))
@@ -156,7 +264,7 @@ export default function SnapReview() {
         <div className="trace" style={{ marginTop: 0 }}><span className="c"><Icon name="check" style={{ width: 16, height: 16, strokeWidth: 2.6 }} /></span><span><b>Saved.</b> {done.attendance_written} attendance lines are in the record. {secs(done.ms)}</span></div>
         <h1 className="done-hero">Here's what just changed.</h1>
         <div className="sub" style={{ fontSize: 16, marginTop: 6 }}>{done.present} here, {done.absent} missed{done.unclear ? `, ${done.unclear} unclear` : ''}. Every number below moved the moment you tapped Save.</div>
-        <div className="dq count" style={{ gridTemplateColumns: 'repeat(4,minmax(0,1fr))' }}>
+        <div className="dq count import-saved-stats">
           <div><b><CountTo to={done.attendance_written} /></b><span>Attendance lines</span></div>
           <div><b><CountTo to={done.aliases_learned} delay={120} /></b><span>Spellings learned</span></div>
           <div><b><CountTo to={`${hrs(done.hours_logged)} h`} delay={240} /></b><span>Volunteer hours</span></div>
@@ -221,11 +329,18 @@ export default function SnapReview() {
 
   const photoCard = (
     <section className="card photo">
+      {qrMatched && (
+        <div style={{ marginBottom: 12 }}>
+          <span className="pill" style={{ color: 'var(--good)', background: 'rgba(47,163,107,.12)' }}>
+            <Icon name="check" style={{ width: 14, height: 14, strokeWidth: 2.6 }} />Header verified by QR
+          </span>
+        </div>
+      )}
       {header ? (
         <div className="chips">
-          {chip('program', PROGRAM[header.program],
+          {chip('program', progLabel(header.program),
             <select autoFocus value={header.program} onBlur={() => setEditing(null)} onChange={(e) => { setHeader({ ...header, program: e.target.value as Program }); setEditing(null) }} aria-label="Program">
-              {(Object.keys(PROGRAM) as Program[]).map((p) => <option key={p} value={p}>{PROGRAM[p]}</option>)}
+              {programChoices.map((p) => <option key={p.slug} value={p.slug}>{p.name}</option>)}
             </select>)}
           {chip('site', header.site,
             <input autoFocus defaultValue={header.site} aria-label="Site" onBlur={(e) => { setHeader({ ...header, site: e.target.value.trim() || header.site }); setEditing(null) }} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />)}
@@ -271,7 +386,7 @@ export default function SnapReview() {
             <div className="opts">
               {r.decision === 'new' && optBtn(a.action === 'new', () => setA(r.row_index, { action: 'new', kid_id: null }), 'Add a new kid', 'Family can come later')}
               {r.candidates.slice(0, r.decision === 'new' ? 2 : 3).map((c) =>
-                optBtn(a.action === 'accept' && a.kid_id === c.kid_id, () => setA(r.row_index, { action: 'accept', kid_id: c.kid_id }), c.name, `${PROGRAM[c.program]} · ${prob(c.probability)} alike`))}
+                optBtn(a.action === 'accept' && a.kid_id === c.kid_id, () => setA(r.row_index, { action: 'accept', kid_id: c.kid_id }), c.name, `${progLabel(c.program)} · ${prob(c.probability)} alike`))}
               {optBtn(a.action === 'skip', () => setA(r.row_index, { action: 'skip', kid_id: null }), 'Skip this line', "Won't be counted")}
             </div>
             {a.action === 'new' && (
@@ -322,6 +437,13 @@ export default function SnapReview() {
     )
   }
 
+  const retryRead = () => {
+    readCache.delete(id)
+    workflowStarted.delete(id)
+    setErr(null)
+    setAttempt((n) => n + 1)
+  }
+
   const preview = read?.preview
   const firstChange = preview?.followup_changes[0]
   const shownMatched = [...matched].sort((x, y) => Number(y.new_spelling) - Number(x.new_spelling) || probNum(x.best?.probability) - probNum(y.best?.probability))
@@ -333,7 +455,18 @@ export default function SnapReview() {
         {photoCard}
         <section>
           {err ? (
-            <ErrorState error={err} onRetry={() => { readCache.delete(id); setErr(null); setAttempt((n) => n + 1) }} />
+            IS_DEMO ? (
+              <ErrorState error={err} onRetry={retryRead} />
+            ) : (
+              <section className="card white state" role="alert">
+                <div className="title">Reading stopped</div>
+                <div className="sub">{errMsg(err)}</div>
+                <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <button type="button" className="btn dark sm" onClick={retryRead}>Try again</button>
+                  <Link className="btn ghost sm" to="/snap">Retake photo</Link>
+                </div>
+              </section>
+            )
           ) : !read ? (
             <div className="card" aria-busy="true">
               <h1 style={{ fontSize: 34 }}>Reading the sheet…</h1>
@@ -397,8 +530,8 @@ export default function SnapReview() {
         </section>
       </div>
       {big && photo && (
-        <Lightbox src={photo} alt="Sign-in sheet, full size" bbox={focusRow?.bbox ?? null} title={header ? `${PROGRAM[header.program]} · ${header.site}` : 'Sign-in sheet'}
-          caption={header ? fmtDow(header.held_at) : undefined} onClose={() => setBig(false)} />
+        <Lightbox src={photo} alt="Sign-in sheet, full size" bbox={focusRow?.bbox ?? null} title={header ? `${progLabel(header.program)} · ${header.site}` : 'Sign-in sheet'}
+          caption={focusRow ? `Line ${focusRow.row_index}: ${focusRow.raw_text}` : undefined} onClose={() => setBig(false)} />
       )}
     </>
   )

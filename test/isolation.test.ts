@@ -46,6 +46,7 @@ describe('multi-tenant isolation wall (Org A vs Org B)', () => {
   let bProgramId: number;
   let bSiteId: number;
   let bImportBatchId: number;
+  let bPrintedSheetId: number;
   let bPhotoKey: string;
 
   beforeAll(async () => {
@@ -156,6 +157,12 @@ describe('multi-tenant isolation wall (Org A vs Org B)', () => {
        VALUES (?, ?, 'secretb.csv', 1, ?)`,
     ).bind(orgB, bOwner.userId, now + 86400).run();
     bImportBatchId = Number(batch.meta.last_row_id);
+
+    const ps = await baseEnv.DB.prepare(
+      `INSERT INTO printed_sheets (org_id, code, program_id, program, site_id, site, held_at, roster_json, blank_rows)
+       VALUES (?, 'AC-SECRTB', ?, 'SecretB Club', ?, 'SecretB Center', '2026-09-16', '[]', 4)`,
+    ).bind(orgB, bProgramId, bSiteId).run();
+    bPrintedSheetId = Number(ps.meta.last_row_id);
   });
 
   it('rejects signed-out requests with 401 across protected API routes and photos', async () => {
@@ -175,6 +182,8 @@ describe('multi-tenant isolation wall (Org A vs Org B)', () => {
       ['GET', '/api/org/settings'],
       ['POST', '/api/invites'],
       ['GET', '/api/imports'],
+      ['GET', '/api/sheets/printable'],
+      ['GET', '/api/sessions/roster'],
       ['GET', '/api/export/tracker.csv'],
       ['GET', '/api/calendar.ics'],
       ['GET', `/api/photos/${bPhotoKey}`],
@@ -202,8 +211,12 @@ describe('multi-tenant isolation wall (Org A vs Org B)', () => {
       { name: 'POST followup not-needed', method: 'POST', path: `/api/followups/${bFollowupId}/not-needed` },
       { name: 'POST followup regenerate', method: 'POST', path: `/api/followups/${bFollowupId}/regenerate`, body: { language: 'es' } },
       { name: 'POST sheet read', method: 'POST', path: `/api/sheets/${bSessionId}/read` },
+      { name: 'POST sheet read-workflow', method: 'POST', path: `/api/sheets/${bSessionId}/read-workflow` },
+      { name: 'GET sheet status', method: 'GET', path: `/api/sheets/${bSessionId}/status` },
       { name: 'POST sheet confirm', method: 'POST', path: `/api/sheets/${bSessionId}/confirm`, body: { header: { program: 'mentoring', site: 'X', held_at: '2026-09-16', facilitator_mentor_id: null }, rows: [] } },
       { name: 'GET sheet svg', method: 'GET', path: `/api/sheets/${bSessionId}/image.svg` },
+      { name: 'GET other org printable sheet', method: 'GET', path: `/api/sheets/printable/${bPrintedSheetId}` },
+      { name: 'POST manual session with Org B kid', method: 'POST', path: `/api/sessions/manual`, body: { program: 'General', held_at: '2026-09-16', rows: [{ kid_id: bKidId, mark: 'present' }] } },
       { name: 'PATCH attendance', method: 'PATCH', path: `/api/attendance/${bAttendanceId}`, body: { mark: 'present' } },
       { name: 'PATCH session attendance', method: 'PATCH', path: `/api/sessions/${bSessionId}/attendance`, body: { kid_id: bKidId, mark: 'present' } },
       { name: 'GET report session evidence', method: 'GET', path: `/api/report/evidence/session:${bSessionId}` },

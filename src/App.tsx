@@ -27,6 +27,8 @@ import Team from './pages/Team'
 import Setup from './pages/Setup'
 import Settings from './pages/Settings'
 import RosterImport from './pages/RosterImport'
+import PrintSheet from './pages/PrintSheet'
+import ManualAttendance from './pages/ManualAttendance'
 
 function Layout() {
   const { pathname } = useLocation()
@@ -93,6 +95,8 @@ export default function App() {
           {!IS_DEMO && <Route path="/setup" element={<Setup />} />}
           {!IS_DEMO && <Route path="/settings" element={<Settings />} />}
           <Route path="/snap" element={<SnapStart />} />
+          <Route path="/snap/print" element={<PrintSheet />} />
+          <Route path="/snap/manual" element={<ManualAttendance />} />
           <Route path="/snap/:sessionId" element={<SnapReview />} />
           <Route path="/calls" element={<Calls />} />
           <Route path="/calls/:id" element={<Calls />} />

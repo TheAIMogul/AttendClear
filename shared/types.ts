@@ -82,6 +82,7 @@ export interface SampleSheet {
 export interface UploadResponse {
   session_id: number; photo_url: string;
   status: 'reading' | 'already_captured'; captured_at?: string; upload_ms: number;
+  qr_matched?: boolean; printed_sheet_id?: number | null;
 }
 export interface Candidate {
   kid_id: number; name: string; school: string; grade: string; program: Program; mentor: string | null; probability: number;
@@ -478,6 +479,84 @@ export interface CreateKidResponse {
 
 export interface ExitKidRequest {
   note?: string;
+}
+
+/* ---------------- M5: Printable QR Sheets, Durable Workflow Reads & Manual Attendance ---------------- */
+export interface PrintableSheetRow {
+  row_index: number;
+  kid_id: number;
+  name: string;
+}
+export interface PrintableSheet {
+  id: number;
+  code: string;
+  qr_payload: string;
+  org_name: string;
+  program_id: number | null;
+  program: string;
+  site_id: number | null;
+  site: string;
+  held_at: string;
+  facilitator_name: string | null;
+  rows: PrintableSheetRow[];
+  blank_rows: number;
+  created_at: string;
+}
+export interface CreatePrintableSheetRequest {
+  program_id?: number;
+  program?: string;
+  site_id?: number;
+  site?: string;
+  held_at: string;
+  facilitator_name?: string;
+  blank_rows?: number;
+}
+export interface WorkflowReadStartResponse {
+  session_id: number;
+  workflow_id: string;
+  status: 'running' | 'complete';
+}
+export interface SheetStatusResponse {
+  session_id: number;
+  status: 'uploaded' | 'read' | 'confirmed';
+  workflow_id: string | null;
+  workflow_status: 'queued' | 'running' | 'complete' | 'errored' | null;
+  workflow_error: string | null;
+  qr_matched: boolean;
+  read: ReadResponse | null;
+}
+export interface RosterKidItem {
+  id: number;
+  first_name: string;
+  last_name: string;
+  name: string;
+  grade: string;
+  school: string;
+  program: string;
+  program_id: number | null;
+  site: string;
+  site_id: number | null;
+}
+export interface ManualAttendanceRequest {
+  program_id?: number;
+  program?: string;
+  site_id?: number;
+  site?: string;
+  held_at: string;
+  facilitator_mentor_id?: number | null;
+  rows: { kid_id: number; mark: Mark }[];
+}
+export interface ManualAttendanceResponse {
+  session_id: number;
+  attendance_written: number;
+  present: number;
+  absent: number;
+  unclear: number;
+  followups: {
+    created: { followup_id: number; kid_name: string; severity: Severity }[];
+    updated: { followup_id: number; kid_name: string; from: Severity; to: Severity }[];
+  };
+  ms: number;
 }
 
 // PATCH /api/sessions/:id/attendance   body { kid_id: number, mark: Mark }  (add a kid to a session) -> EditResponse

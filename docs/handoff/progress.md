@@ -139,6 +139,32 @@ Risks or surprises:
 - Automated QA caught that `kid_status_history` exit rows (where `from_school === to_school`) surfaced as bogus school-change notices and that fuzzy guardian name matching could merge distinct guardians if conflicting emails/phones were not checked; both were fixed with regression tests in `test/setup-and-roster.test.ts`.
 Next: M5 (Cloudflare Workflows sheet-read pipeline, printable sheets with QR codes, phone camera blur/retake UX, manual tap attendance, and PWA manifest).
 
+## M5: Printed sheets, phone capture, reliable reading, DONE, 2026-12-12
+Commit: v2.0.0-alpha.5 on production (pushed: yes)
+Built:
+- Added migration `migrations/0008_printed_sheets_and_workflows.sql` creating `printed_sheets` and adding `printed_sheet_id`, `qr_payload`, `workflow_id`, `workflow_status`, and `workflow_error` to `sessions`.
+- Configured Cloudflare Workflows (`SHEET_READ_WORKFLOW` / `SheetReadWorkflow`) across top-level, `demo`, `staging` (`attendclear-sheet-read-staging`), and `production` (`attendclear-sheet-read-prod`) in `wrangler.jsonc`, and regenerated `worker-configuration.d.ts`.
+- Implemented `worker/lib/printable.ts` (`AC1|o=<orgId>|sh=<sheetId>|p=<programId>|s=<siteId>|d=<YYYY-MM-DD>` QR codec, `POST/GET /api/sheets/printable(/:id)`, `GET /api/sessions/roster`, and `POST /api/sessions/manual` with strict org-ownership validation on every `kid_id`/`program_id`/`site_id`/`mentor_id`).
+- Refactored `worker/lib/sheets.ts` into 5 JSON-serializable steps (`validatePhotoStep` -> `visionReadStep` [loads bytes from R2 inside step] -> `matchRosterStep` [trusts QR header with `confidence: 1.0` and resolves pre-printed `roster_json` rows at `0.99` before falling back to `candidatesFor` + `decide()` for walk-in rows] -> `scorePreviewStep` -> `saveReadStep`), enforced strict `parsed.orgId === orgId` tenant checks on QR uploads, and implemented `SheetReadWorkflow` (`worker/workflows/sheet-read.ts`) with step retries (`vision-read` limit 3 exponential, `match-roster` limit 2) plus `POST /api/sheets/:id/read-workflow` and `GET /api/sheets/:id/status`. Updated `views.week` to include Saturday/Sunday sessions in product mode.
+- Built installable PWA (`public/manifest.webmanifest`, `public/icon-192.png`, `public/icon-512.png`, `index.html`), client-side blur/brightness/crop + `BarcodeDetector`/`jsQR` scanner (`src/lib/photoCheck.ts`), printable US-Letter sheet page with inline SVG QR (`src/pages/PrintSheet.tsx` `/snap/print`), thumb-friendly no-photo manual tap attendance (`src/pages/ManualAttendance.tsx` `/snap/manual`), and updated `SnapStart.tsx` (rear camera, retake card, QR detected badge) and `SnapReview.tsx` (Workflow polling + "Header verified by QR" badge; `IS_DEMO` untouched).
+Proof:
+- `npm run lint`: 0 errors (39 warnings across 88 files).
+- `npm run typecheck` (`tsc -b`) and `npx tsc -p test/tsconfig.json --noEmit`: passed cleanly.
+- `npm test` (`vitest run --maxWorkers=2`): 8 test files passed, 25/25 tests passed:
+  - `test/workflow-and-sheets.test.ts` (3 tests): printable sheet + QR codec + QR-first matching (`confidence: 1.0`, `0.99` pre-printed, walk-in fallback) + cross-org QR ignored; **forced-failure `SheetReadWorkflow` retry** via `introspectWorkflowInstance` (`disableRetryDelays`, `mockStepError` on `vision-read` attempt 1 -> automatic retry -> `waitForStatus('complete')` -> `/api/sheets/:id/status` returns `status: 'read'`, `qr_matched: true`); manual tap attendance + cross-org `kid_id` `404`.
+  - `test/isolation.test.ts` (4 tests): expanded to 29 Org B single-resource routes -> `404` for Org A (including `GET /api/sheets/printable/:id`, `POST /api/sheets/:id/read-workflow`, `GET /api/sheets/:id/status`, and `POST /api/sessions/manual` with Org B `kid_id`).
+  - All 6 prior test files (`auth`, `clock-and-report`, `setup-and-roster`, `modes`, `report`, `matching`) passed.
+- E2E + visual QA (`@qa-verifier`): 16 screenshots captured and visually verified at 1440px, 375px, and US-Letter `@media print` under `reports/checkpoints/M5/*.png`:
+  - Verified live browser QR decode (`jsQR`) of a printed sheet -> `qr_matched: true` -> `"Header verified by QR"` -> `SheetReadWorkflow` completion (`Read 6 names`), blur/crop retake card, PWA manifest/icons, US-Letter `@media print`, and manual tap attendance (`>= 44px` tap pills). Zero console/page errors, zero failed requests, zero horizontal overflow, zero Fraunces/Tidepath/Marisol/NaN.
+- Staging migration and deploy: `npm run db:staging` applied `0008_printed_sheets_and_workflows.sql` (8 commands in 4.31ms, ✅) to `attendclear-staging` (`9f2e1085-3d6a-430b-ae6f-ebd1e4dada2a`); `npm run deploy:staging` deployed `attendclear-staging` Version ID `8119eb2b-8958-49c0-aea9-8bb400d4a98b` with active workflow `attendclear-sheet-read-staging`.
+- Live checks: `https://staging.attendclear.com` -> `HTTP/2 302` to Cloudflare Access; `https://demo.attendclear.com` -> `200` untouched; `https://attendclear.com` -> `200` untouched.
+Not done / deferred:
+- Real family email sending via Cloudflare Queues + Email Service, inbound email reply routing on `reply.attendclear.com`, and one-click unsubscribe/consent tracking are scoped for M6.
+Risks or surprises:
+- QA caught a false-positive "too dark or washed out" luminance warning on sharp white printed sheets (`>90%` white background pixels); fixed in `src/lib/photoCheck.ts` so high luminance only warns when `!qrPayload && lapVar < 80`. Also extended `views.week` to include Sat/Sun in product mode for weekend youth programs.
+Next: M6 (Cloudflare Queues outbound pipeline, real family email via Cloudflare Email Service, inbound reply routing on `reply.attendclear.com`, unsubscribe/consent tracking, and Twilio A2P 10DLC checklist).
+
+
 
 
 
