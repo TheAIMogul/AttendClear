@@ -553,3 +553,109 @@ GATE notes:
 - **GATE 4 (launch):** still HELD. Besides R2-1 to R2-5, `env.production` in `wrangler.jsonc` has a placeholder `database_id`, and its name is `attendclear`, the Worker serving attendclear.com today in demo mode, so a production deploy replaces the live site. The GATE 4 plan must say that out loud, and list what moves where (attendclear.com, www, check.micahberkley.com, chiggitycheck.micahberkley.com, demo).
 - **GATE 5 (hello@):** the write-up says "Catch-all on apex: keep Drop". That is wrong. The zone's Email Routing catch-all is enabled and sends all mail on attendclear.com to the `attendclear-staging` Worker, and that is how family replies on reply.attendclear.com arrive today (one rule "AttendClear inbound family replies (staging)" plus the catch-all, both to the staging Worker; routing status is `misconfigured` because the apex has no MX). Rewrite GATE 5: add the hello@attendclear.com literal rule to micahberkley@gmail.com and the apex MX records, and do NOT change the catch-all. Also add to GATE 4: at launch the reply routing must move from `attendclear-staging` to the production Worker.
 - **Status board (HARDENING item 7):** it was taken down (`ac-live-89c3a15e.micahberkley.workers.dev` returns `404`), not scrubbed. The Worker `ac-live-89c3a15e` still exists. Say which one you meant, and delete the Worker only with Micah's OK.
+
+## FIX R2-1: Close private-program leaks across sheet, photo, evidence, printable, and week routes, DONE, 2026-12-12
+Built:
+- Centralized private-program authorization in `worker/lib/privacy.ts` (`canSeePrivate(mode, role)`, `isSessionPrivate`, `isKidPrivate`, `isFamilyPrivateOnly`, `isFollowupPrivate`, `notPrivateHoursSql`) implementing Micah's confirmed **Owners only** policy (`mode === 'product' && role === 'owner'`; staff/non-owners and demo mode always get `false`).
+- Enforced `404` when `!canSeePrivate(mode, role)` on every private session/sheet/photo/evidence route: `GET /api/sheets/:id/image.svg` (`worker/lib/scenario.ts`), `GET /api/sheets/:id/status`, `POST /api/sheets/:id/read`, `POST /api/sheets/:id/read-workflow` + `SheetReadWorkflow` (`worker/workflows/sheet-read.ts`), `POST /api/sheets/:id/confirm`, `GET /api/report/evidence/session:<id>`, and `GET /api/photos/*` (validates `sessions.photo_key` ownership and privacy BEFORE streaming from R2, rejecting private or unlinked session photos with `404`).
+- Updated `GET /api/week` (`worker/lib/views.ts`) to omit private-program session IDs (and private activity feed links) for non-owners, and threaded `includePrivate` across `views.ts`, `sheets.ts`, `printable.ts`, `integrations.ts`, `org.ts`, `email-messaging.ts`, and `worker/index.ts` so product-mode owners CAN view, print rosters, match QR/walk-in sheets, edit, and export private programs while staff sees zero private-program data and demo redaction stays untouched.
+Proof:
+- `test/review2-security.test.ts` (`R2-1 & Item 6`) + `test/review1-security.test.ts` (`FIX 4`): proves staff gets `404` on `image.svg`, `status`, `read`, `read-workflow`, `confirm`, `evidence/session:<id>`, private R2 photo, unlinked R2 photo, and private printed sheet; staff gets `200` on public photo; `/api/week` omits private session ID for staff and includes it for owner; owner gets `200` on all private routes, prints a private-program roster containing `"Hidden Camper"`, and matches a QR-linked private sheet via `matchRosterStep(..., true)` at `0.99`; demo mode keeps `"Counseling"` locked (`locked: true`).
+
+## FIX R2-2: Restrict program changes to owners and block staff edits/exits on private kids, DONE, 2026-12-12
+Built:
+- Updated `PATCH /api/kids/:id` (`editKid` in `worker/lib/edits.ts`): checks kid privacy first (`404` if kid is in a private program and caller cannot see private programs), rejects ANY `program_id` or `program` change by non-owners with `403 owner_only` (even between two public programs), and blocks non-owner assignment into a private program.
+- Updated `POST /api/kids/:id/exit` and `POST /api/kids` (`worker/lib/roster.ts`): returns `404` when staff tries to exit a private kid or attach to a private-only family, and `403 owner_only` when staff tries to create a kid directly in a private program.
+- Hardened `PATCH /api/attendance/:id`, `PATCH /api/sessions/:id/attendance`, `PATCH /api/families/:id`, `POST /api/families/:id/consent`, and all `/api/followups/:id/*` mutations to return `404` on private sessions/kids/families/followups for non-owners.
+Proof:
+- `test/review2-security.test.ts` (`R2-2`): proves staff gets `404` moving/editing/exiting a private kid or modifying private attendance/sessions, gets `403 owner_only` changing a public kid's `program_id` or `program` text (to private OR another public program) or creating a kid in a private program, verifies the private kid remains in `"Counseling"` (`active`) in D1, and confirms owners can move programs (`200`).
+
+## FIX R2-3: Revoke pending invites on member removal and prevent stale invites from elevating roles, DONE, 2026-12-12
+Built:
+- Updated `removeMember` in `worker/lib/auth.ts` to revoke all pending unaccepted `invites` for that user's email in the org (`UPDATE invites SET revoked_at = ? WHERE org_id = ? AND lower(email) = lower(?) AND accepted_at IS NULL AND revoked_at IS NULL`) alongside `sessions_auth` and `login_tokens` in `DB.batch`.
+- Updated `acceptInvite` in `worker/lib/auth.ts` from `ON CONFLICT(user_id, org_id) DO UPDATE SET role = excluded.role` to `ON CONFLICT(user_id, org_id) DO NOTHING`, then reads and returns the actual stored `memberships.role` so a stale owner invite can never elevate an existing staff member.
+Proof:
+- `test/review2-security.test.ts` (`R2-3 & R2-4`): proves (a) inviting the same email twice, accepting #1, removing the member, then attempting to accept #2 fails with `400`; (b) inviting the same email as both `owner` and `staff`, accepting `staff` first, then accepting the stale `owner` invite keeps `memberships.role === 'staff'` and returns `role: 'staff'`.
+
+## FIX R2-4: Atomic conditional DELETE protecting the last organization owner, DONE, 2026-12-12
+Built:
+- Replaced the non-atomic read-then-delete last-owner check in `removeMember` (`worker/lib/auth.ts`) with a single conditional SQL statement: `DELETE FROM memberships WHERE org_id = ? AND user_id = ? AND (role <> 'owner' OR (SELECT COUNT(*) FROM memberships WHERE org_id = ? AND role = 'owner') > 1)`.
+- When `changes === 0`, distinguishes `400 last_owner` (membership still present; zero sessions/tokens/invites revoked) from `404 not_found` (not a member).
+Proof:
+- `test/review2-security.test.ts` (`R2-3 & R2-4`) + `test/review1-security.test.ts` (`FIX 2`): proves removing the sole owner returns `400 last_owner` and leaves their membership and active session working (`200` on `/api/week`), while adding a second owner allows removing one (`200`) and then blocks removing the remaining owner (`400 last_owner`).
+
+## FIX R2-5: Filter private-program sign-ups out of /api/live for non-owners, DONE, 2026-12-12
+Built:
+- Updated `liveSummary` in `worker/lib/edits.ts` to accept `includePrivate` (wired from `worker/index.ts` `GET /api/live` and all edit ripples). When `!includePrivate`, excludes sign-ups linked to private kids AND sign-ups whose `raw_json` `program_id` or `program` resolves to a private program from both `signups` count and `last_signup`.
+Proof:
+- `test/review2-security.test.ts` (`R2-5`): inserts an older public sign-up (`Public SignUp`) and a newer private-program sign-up (`Confidential Client`, `Counseling`); verifies staff calling `GET /api/live` receives `last_signup.kid === 'Public SignUp'`, `signups === 1`, and zero occurrences of `Confidential` / `Secret Guardian`, while owner receives `Confidential Client` and `signups === 2`.
+
+## ANSWER TO REVIEW 2 ITEM 6: Private-program visibility policy confirmed, 2026-12-12
+Decision from Micah (confirmed 2026-12-12):
+- **Owners only.** In product mode, organization owners (`role === 'owner'`) can view, print rosters, match sheets, edit, and export private programs; `staff` and other non-owner roles cannot see private programs anywhere (`404` on single resources, filtered out of all lists, search, `/api/live`, `/api/week`, printed rosters, and exports).
+- Public demo mode (`APP_MODE=demo`) keeps its existing redaction behavior untouched (`canSeePrivate('demo', ...) === false`, Counseling remains locked/hidden).
+Proof:
+- Implemented centrally in `worker/lib/privacy.ts` (`canSeePrivate`) and verified end-to-end for owner, staff, and demo roles in `test/review2-security.test.ts` (`R2-1 & Item 6`, `R2-2`, `R2-5`) and `test/review1-security.test.ts` (`FIX 4`).
+
+## REVIEW 2 HARDENING: All 8 smaller items + Status Board clarification, DONE (staging), 2026-12-12
+Built:
+1. **ICS escaping & RFC 5545 line folding (`worker/lib/integrations.ts`)**: Added `icsEscape` (`\`, `;`, `,`, `\r\n`/`\n` -> `\\`, `\;`, `\,`, `\n`) across `PRODID`, `X-WR-CALNAME`, `X-WR-TIMEZONE`, `SUMMARY`, `LOCATION`, and `DESCRIPTION`, and `icsFoldLine` folding every content line to `<= 75` UTF-8 octets with CRLF + single-space continuation.
+2. **`hours.csv` privacy filter (`worker/lib/integrations.ts`, `worker/lib/privacy.ts`)**: Added `notPrivateHoursSql` filtering out hours rows linked to private programs or private sessions whenever `!includePrivate`, keeping `GET /api/export/hours.csv` owner-only (`403` for staff) and filtering private hours in demo/non-private contexts.
+3. **Printed sheets `roster_json` filtering on read (`worker/lib/printable.ts`)**: `listPrintableSheets` and `getPrintableSheet` now filter out sheets belonging to private programs (404 / omitted for staff) AND filter `roster_json` entries on read to strip any kid who has since been moved into a private program.
+4. **Hard production restore refusal, `wrangler.jsonc` guard, and `photo_key` prefix validation (`wrangler.jsonc`, `worker/lib/util.ts`, `worker/index.ts`, `worker/lib/backup.ts`)**: Added `ENV_NAME` (`demo` / `staging` / `production`) to `wrangler.jsonc` (regenerated `worker-configuration.d.ts`); `POST /api/org/backups/restore` hard-refuses with `404` if `ALLOW_RESTORE !== 'true'`, `ENV_NAME === 'production'`, or hostname is `attendclear.com` / `www.attendclear.com`; `restoreOrgBackup` validates every session's `photo_key` (and `/api/photos/` URL) starts with `org/${targetOrgId}/` with no path traversal (`400 invalid_photo_key`) before writing any rows.
+5. **`extractEmailAddress` envelope-only safety (`worker/lib/email-messaging.ts`)**: Documented both on `extractEmailAddress` and at the `handleInboundEmail` call site that ONLY the trusted SMTP envelope sender (`message.from`), never attacker-controlled `parsed.from`, may be passed; added spoofing regression test.
+6. **Extended static `org_id` SQL guard (`test/review1-security.test.ts`, `worker/index.ts`, `worker/lib/auth.ts`)**: Extended `Hardening #6` with a balanced template-literal `.prepare(...)` scanner covering `INSERT`, `REPLACE INTO`, forbidding columnless inserts/replaces, and requiring `org_id` in the `WHERE` clause of every `UPDATE` and `DELETE` on tenant tables (also added `WHERE org_id = 1` to demo `DELETE FROM scenarios` in `worker/index.ts` and `AND org_id = ?` to `resolveSession` sliding update in `worker/lib/auth.ts`).
+7. **Additional security headers (`worker/index.ts`, `public/_headers`)**: Added `Strict-Transport-Security: max-age=31536000; includeSubDomains` (on HTTPS responses + `public/_headers`) and `Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=()`.
+8. **Home page 1440px early access card (`src/pages/Home.tsx`, `src/styles.css`)**: Upgraded `.home-ea` to a full-width balanced 2-column grid matching the 1056px width of the cards above it (intro + 3 pilot benefits on the left, form on the right, stacking cleanly to 1 column at `<= 960px` with zero horizontal overflow).
+9. **Status board (`ac-live-89c3a15e`) clarification**: The live build status Worker `ac-live-89c3a15e` still exists; its root `/` intentionally returns `404` while the unlisted `/v/<token>` route serves the scrubbed board (no account IDs or personal emails). Per Micah's decision, keep `ac-live-89c3a15e` running until GATE 4 launch cutover, then delete the Worker and its KV namespace.
+Proof:
+- `npm run lint`: 0 errors (40 pre-existing warnings; 0 new warnings).
+- `npm run typecheck` (`tsc -b`) and `npx tsc -p test/tsconfig.json --noEmit`: 0 errors.
+- `npm test` (`vitest run --maxWorkers=2`): 13 test files passed, **60/60 tests passed** (`test/review2-security.test.ts` 11 tests + `test/review1-security.test.ts` 8 tests + all 11 prior suites).
+- `npm run build:staging` & `npm run deploy:staging`: succeeded cleanly (`attendclear-staging` Version ID `a8ba922b-7a33-425f-8b9a-2c6562ff52f9`). Updated Home screenshots captured and visually verified at 1440px and 375px (`reports/checkpoints/M8/home-1440.png`, `reports/checkpoints/M8/home-375.png` — `eaWidth === whoWidth === 1056` at 1440px, `overflow: 0` at both 1440px and 375px, zero console errors, zero Fraunces/Tidepath/Marisol/dash punctuation).
+- Live endpoints verified untouched: `staging.attendclear.com/api/health` -> HTTP 302 (Cloudflare Access); `attendclear.com`, `www.attendclear.com`, `check.micahberkley.com`, `chiggitycheck.micahberkley.com`, `demo.attendclear.com/api/health` -> HTTP 200.
+- Release: `v2.0.0-rc.4` on `production` (staging-only deploy; zero production deploys, zero DNS changes).
+
+## GATE 4 (UPDATED): Production launch cutover, 2026-12-12
+Status: HELD (no production D1/R2/Queues provisioned; live `attendclear.com` and `check.micahberkley.com` untouched)
+Critical blast-radius disclosure:
+- `env.production` in `wrangler.jsonc` is named **`attendclear`**, which is the **exact Worker name currently serving the live demo on `attendclear.com`**. Running `wrangler deploy --env production` will **replace the live demo Worker in place** with the product app (`APP_MODE: "product"`, `ALLOW_SELF_SIGNUP: "false"`, `ENV_NAME: "production"`).
+- `env.production.d1_databases[0].database_id` is currently a placeholder (`00000000-0000-0000-0000-000000000000`) and MUST be replaced with the real `attendclear-prod` D1 UUID before deploying.
+Exact domain, Worker, and Email Routing moves at cutover:
+1. Provision production Cloudflare resources:
+   - Create D1 database `attendclear-prod` and put its real `database_id` into `wrangler.jsonc` `env.production`.
+   - Create private R2 bucket `attendclear-photos`.
+   - Create Cloudflare Queues `attendclear-outbound-prod` and `attendclear-outbound-prod-dlq`.
+   - Apply all migrations (`0001` through `0009`) to `attendclear-prod` (zero Tidepath demo rows).
+   - Set production Worker secrets on `attendclear`: `OPENAI_API_KEY` and `TURNSTILE_SECRET`.
+2. Deploy `attendclear` (`npm run deploy:production` -> `CLOUDFLARE_ENV=production vite build && wrangler deploy --env production`) and verify `GET /api/health` returns `{ ok: true, mode: "product" }`.
+3. Domain mapping:
+   - `attendclear.com` -> **`attendclear`** (product app + product home page; replaces live demo).
+   - `www.attendclear.com` -> **`attendclear`** (product app + product home page).
+   - `demo.attendclear.com` -> **`attendclear-demo`** (stays on live interactive demo; already live and bound to `chiggitycheck`).
+   - `check.micahberkley.com` -> permanent `301` redirect to `https://demo.attendclear.com` (or `https://attendclear.com` per Micah's preference).
+   - `chiggitycheck.micahberkley.com` -> permanent `301` redirect to `https://demo.attendclear.com` (or `https://attendclear.com` per Micah's preference).
+   - `staging.attendclear.com` -> **`attendclear-staging`** (stays behind Cloudflare Access for staging).
+4. Email Routing cutover:
+   - Move the `attendclear.com` Email Routing catch-all and `"AttendClear inbound family replies (staging)"` rule from **`attendclear-staging`** to **`attendclear`** (production Worker) so live family replies on `f-<token>@reply.attendclear.com` route to production D1.
+   - Keep the literal `hello@attendclear.com` -> `micahberkley@gmail.com` rule (from GATE 5) untouched.
+5. Post-cutover cleanup:
+   - Delete temporary build status Worker **`ac-live-89c3a15e`** and its KV namespace once launch cutover is verified healthy.
+Rollback plan:
+- Re-deploy `attendclear-demo` / re-attach `attendclear.com` & `www.attendclear.com` to the demo Worker, and re-bind Email Routing catch-all back to `attendclear-staging` (takes under 60 seconds, zero data loss).
+Approval needed from Micah:
+- Explicit approval to execute GATE 4 (and confirm `301` target for `check.micahberkley.com` and `chiggitycheck.micahberkley.com`).
+
+## GATE 5 (UPDATED): Enable inbound email for hello@attendclear.com -> micahberkley@gmail.com, 2026-12-12
+Status: HELD (zero DNS or Email Routing changes made; awaiting Micah's explicit approval)
+Accurate current live Email Routing & DNS state on `attendclear.com`:
+- The zone's Email Routing **catch-all rule is ENABLED** and sends unmatched mail to the **`attendclear-staging`** Worker (alongside the `"AttendClear inbound family replies (staging)"` rule, also targeting `attendclear-staging`). That is how inbound family replies on `reply.attendclear.com` currently arrive.
+- Routing status currently reports `misconfigured` solely because the apex (`attendclear.com`) has no `MX` records yet (while apex `TXT` already has `"v=spf1 include:_spf.mx.cloudflare.net ~all"` and `_dmarc` has `"v=DMARC1; p=reject;"`).
+Exact changes when approved:
+1. Add the 3 apex MX records on `attendclear.com` (`route1.mx.cloudflare.net`, `route2.mx.cloudflare.net`, `route3.mx.cloudflare.net` with Cloudflare's assigned priorities) so apex Email Routing becomes active.
+2. Add ONE literal custom address rule: `hello@attendclear.com` -> `Send to an email` -> `micahberkley@gmail.com` (verified destination).
+3. **Do NOT change or disable the zone catch-all rule** (keep catch-all routing to `attendclear-staging` now, and move it to `attendclear` during GATE 4 launch cutover).
+Rollback plan:
+- Delete the `hello@attendclear.com` custom address rule and remove the 3 apex MX records in Cloudflare Dashboard -> Email -> Email Routing (takes seconds; `reply.attendclear.com` unaffected).
+Approval needed from Micah:
+- Explicit approval to add the 3 apex MX records and the literal `hello@attendclear.com` -> `micahberkley@gmail.com` forwarding rule while leaving the catch-all unchanged.

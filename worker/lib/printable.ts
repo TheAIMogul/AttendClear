@@ -5,7 +5,7 @@ import type {
 } from '../../shared/types';
 import { refreshFollowups } from './followups';
 import { ensureProgram, ensureSite, getOrg } from './org';
-import { notPrivateKidSql } from './privacy';
+import { isProgramPrivate, notPrivateKidSql, privateProgramKeys } from './privacy';
 import { type Env, HttpError, isDemo, nowISO, shortSite, todayISO } from './util';
 
 type Row = Record<string, any>;
@@ -63,8 +63,8 @@ export function parseQrPayload(raw: string | null | undefined): ParsedQr | null 
   };
 }
 
-function hydrateSheet(orgName: string, r: Row): PrintableSheet {
-  const rows: PrintableSheetRow[] = JSON.parse(r.roster_json || '[]');
+function hydrateSheet(orgName: string, r: Row, rowsOverride?: PrintableSheetRow[]): PrintableSheet {
+  const rows: PrintableSheetRow[] = rowsOverride ?? JSON.parse(r.roster_json || '[]');
   return {
     id: r.id,
     code: r.code,
@@ -88,11 +88,31 @@ function hydrateSheet(orgName: string, r: Row): PrintableSheet {
   };
 }
 
+/** Filters out any roster_json entries whose kid is currently in a private program (when caller may not see private programs). */
+async function filterRosterRows(
+  env: Env,
+  orgId: number,
+  rows: PrintableSheetRow[],
+  includePrivate: boolean,
+): Promise<PrintableSheetRow[]> {
+  if (includePrivate || rows.length === 0) return rows;
+  const kidIds = [...new Set(rows.map((x) => x.kid_id).filter((id) => Number.isInteger(id) && id > 0))];
+  if (kidIds.length === 0) return rows;
+  const ph = kidIds.map(() => '?').join(',');
+  const privateKids = (await env.DB.prepare(
+    `SELECT k.id FROM kids k WHERE k.org_id = ? AND k.id IN (${ph}) AND NOT (${notPrivateKidSql('k')})`,
+  ).bind(orgId, ...kidIds).all()).results as { id: number }[];
+  if (privateKids.length === 0) return rows;
+  const hidden = new Set(privateKids.map((k) => k.id));
+  return rows.filter((r) => !hidden.has(r.kid_id));
+}
+
 export async function createPrintableSheet(
   env: Env,
   orgId: number,
   body: CreatePrintableSheetRequest,
   staffName?: string,
+  includePrivate = false,
 ): Promise<PrintableSheet> {
   const org = await getOrg(env, orgId);
   const heldAt = body.held_at?.trim() || todayISO(env, org.time_zone);
@@ -107,15 +127,22 @@ export async function createPrintableSheet(
     const p = await env.DB.prepare(`SELECT id, name FROM programs WHERE id = ? AND org_id = ?`)
       .bind(Number(body.program_id), orgId).first<{ id: number; name: string }>();
     if (!p) throw new HttpError(404, 'no_program', 'That program does not exist.');
+    if (!includePrivate && (await isProgramPrivate(env, orgId, p.id, p.name))) {
+      throw new HttpError(404, 'no_program', 'That program does not exist.');
+    }
     programId = p.id;
     programName = p.name;
   } else if (body.program?.trim()) {
+    if (!includePrivate && (await isProgramPrivate(env, orgId, null, body.program))) {
+      throw new HttpError(404, 'no_program', 'That program does not exist.');
+    }
     const p = await ensureProgram(env, orgId, body.program);
     programId = p.id;
     programName = p.name;
   } else {
-    const first = await env.DB.prepare(`SELECT id, name FROM programs WHERE org_id = ? AND archived_at IS NULL ORDER BY id ASC LIMIT 1`)
-      .bind(orgId).first<{ id: number; name: string }>();
+    const first = await env.DB.prepare(
+      `SELECT id, name FROM programs WHERE org_id = ? AND archived_at IS NULL${includePrivate ? '' : ' AND is_private = 0'} ORDER BY id ASC LIMIT 1`,
+    ).bind(orgId).first<{ id: number; name: string }>();
     if (!first) throw new HttpError(400, 'missing_program', 'Choose a program for this sheet.');
     programId = first.id;
     programName = first.name;
@@ -142,10 +169,11 @@ export async function createPrintableSheet(
   }
 
   // Fetch active kids matching org + program (+ site if set; fall back to program-only if site has 0 kids)
+  const privKidClause = includePrivate ? '' : ` AND ${notPrivateKidSql('k')}`;
   const progKids = (await env.DB.prepare(
     `SELECT k.id, k.first_name, k.last_name, k.site_id, k.site
      FROM kids k
-     WHERE k.org_id = ? AND k.status != 'exited' AND ${notPrivateKidSql('k')}
+     WHERE k.org_id = ? AND k.status != 'exited'${privKidClause}
        AND (k.program_id = ? OR lower(k.program) = lower(?))
      ORDER BY k.last_name, k.first_name`,
   ).bind(orgId, programId, programName).all()).results as Row[];
@@ -183,31 +211,50 @@ export async function createPrintableSheet(
   return hydrateSheet(org.name, saved!);
 }
 
-export async function listPrintableSheets(env: Env, orgId: number): Promise<PrintableSheet[]> {
+export async function listPrintableSheets(env: Env, orgId: number, includePrivate = false): Promise<PrintableSheet[]> {
   const org = await getOrg(env, orgId);
   const rows = (await env.DB.prepare(
     `SELECT * FROM printed_sheets WHERE org_id = ? ORDER BY held_at DESC, id DESC LIMIT 30`,
   ).bind(orgId).all()).results as Row[];
-  return rows.map((r) => hydrateSheet(org.name, r));
+  if (includePrivate) return rows.map((r) => hydrateSheet(org.name, r));
+
+  const priv = await privateProgramKeys(env, orgId);
+  const out: PrintableSheet[] = [];
+  for (const r of rows) {
+    if (priv.isPrivate(r.program_id, r.program)) continue;
+    const rawRoster: PrintableSheetRow[] = JSON.parse(r.roster_json || '[]');
+    const filtered = await filterRosterRows(env, orgId, rawRoster, false);
+    out.push(hydrateSheet(org.name, r, filtered));
+  }
+  return out;
 }
 
-export async function getPrintableSheet(env: Env, orgId: number, id: number): Promise<PrintableSheet> {
+export async function getPrintableSheet(env: Env, orgId: number, id: number, includePrivate = false): Promise<PrintableSheet> {
   const org = await getOrg(env, orgId);
   const r = await env.DB.prepare(`SELECT * FROM printed_sheets WHERE id = ? AND org_id = ?`).bind(id, orgId).first<Row>();
   if (!r) throw new HttpError(404, 'no_printed_sheet', 'That printable sheet does not exist.');
-  return hydrateSheet(org.name, r);
+  if (!includePrivate && (await isProgramPrivate(env, orgId, r.program_id, r.program))) {
+    throw new HttpError(404, 'no_printed_sheet', 'That printable sheet does not exist.');
+  }
+  const rawRoster: PrintableSheetRow[] = JSON.parse(r.roster_json || '[]');
+  const filtered = await filterRosterRows(env, orgId, rawRoster, includePrivate);
+  return hydrateSheet(org.name, r, filtered);
 }
 
 export async function getSessionRoster(
   env: Env,
   orgId: number,
   params: { program_id?: number; site_id?: number } = {},
+  includePrivate = false,
 ): Promise<RosterKidItem[]> {
   let programName: string | null = null;
   if (params.program_id) {
     const p = await env.DB.prepare(`SELECT id, name FROM programs WHERE id = ? AND org_id = ?`)
       .bind(params.program_id, orgId).first<{ id: number; name: string }>();
     if (!p) throw new HttpError(404, 'no_program', 'That program does not exist.');
+    if (!includePrivate && (await isProgramPrivate(env, orgId, p.id, p.name))) {
+      throw new HttpError(404, 'no_program', 'That program does not exist.');
+    }
     programName = p.name;
   }
   let siteName: string | null = null;
@@ -218,10 +265,11 @@ export async function getSessionRoster(
     siteName = st.name;
   }
 
+  const privKidClause = includePrivate ? '' : ` AND ${notPrivateKidSql('k')}`;
   let rows = (await env.DB.prepare(
     `SELECT k.id, k.first_name, k.last_name, k.grade, k.school, k.program, k.program_id, k.site, k.site_id
      FROM kids k
-     WHERE k.org_id = ? AND k.status != 'exited' AND ${notPrivateKidSql('k')}
+     WHERE k.org_id = ? AND k.status != 'exited'${privKidClause}
      ORDER BY k.last_name, k.first_name`,
   ).bind(orgId).all()).results as Row[];
 
@@ -251,6 +299,7 @@ export async function createManualSession(
   orgId: number,
   body: ManualAttendanceRequest,
   staffName?: string,
+  includePrivate = false,
 ): Promise<ManualAttendanceResponse> {
   const t0 = Date.now();
   const org = await getOrg(env, orgId);
@@ -271,11 +320,12 @@ export async function createManualSession(
     }
   }
 
-  // Verify every kid_id belongs to orgId
+  // Verify every kid_id belongs to orgId (and is visible to caller)
   const uniqueKidIds = [...new Set(body.rows.map((r) => Number(r.kid_id)))];
   const ph = uniqueKidIds.map(() => '?').join(',');
+  const privKidClause = includePrivate ? '' : ` AND ${notPrivateKidSql('k')}`;
   const ownedKids = (await env.DB.prepare(
-    `SELECT id, first_name, last_name FROM kids WHERE org_id = ? AND id IN (${ph})`,
+    `SELECT k.id, k.first_name, k.last_name FROM kids k WHERE k.org_id = ? AND k.id IN (${ph})${privKidClause}`,
   ).bind(orgId, ...uniqueKidIds).all()).results as { id: number; first_name: string; last_name: string }[];
   if (ownedKids.length !== uniqueKidIds.length) {
     throw new HttpError(404, 'no_kid', 'One or more kids do not belong to this organization.');
@@ -289,15 +339,22 @@ export async function createManualSession(
     const p = await env.DB.prepare(`SELECT id, name FROM programs WHERE id = ? AND org_id = ?`)
       .bind(Number(body.program_id), orgId).first<{ id: number; name: string }>();
     if (!p) throw new HttpError(404, 'no_program', 'That program does not exist.');
+    if (!includePrivate && (await isProgramPrivate(env, orgId, p.id, p.name))) {
+      throw new HttpError(404, 'no_program', 'That program does not exist.');
+    }
     programId = p.id;
     programName = p.name;
   } else if (body.program?.trim()) {
+    if (!includePrivate && (await isProgramPrivate(env, orgId, null, body.program))) {
+      throw new HttpError(404, 'no_program', 'That program does not exist.');
+    }
     const p = await ensureProgram(env, orgId, body.program);
     programId = p.id;
     programName = p.name;
   } else {
-    const first = await env.DB.prepare(`SELECT id, name FROM programs WHERE org_id = ? AND archived_at IS NULL ORDER BY id ASC LIMIT 1`)
-      .bind(orgId).first<{ id: number; name: string }>();
+    const first = await env.DB.prepare(
+      `SELECT id, name FROM programs WHERE org_id = ? AND archived_at IS NULL${includePrivate ? '' : ' AND is_private = 0'} ORDER BY id ASC LIMIT 1`,
+    ).bind(orgId).first<{ id: number; name: string }>();
     if (first) {
       programId = first.id;
       programName = first.name;

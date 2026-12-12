@@ -8,6 +8,7 @@ export type Env = Cloudflare.Env & {
   TURNSTILE_HOSTNAMES?: string;
   AI_GATEWAY_ID: string;
   APP_MODE?: string;
+  ENV_NAME?: string;
   ALLOW_RESTORE?: string;
   ALLOW_SELF_SIGNUP?: string;
   EMAIL?: SendEmail;

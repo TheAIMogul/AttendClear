@@ -199,7 +199,7 @@ export default function Home() {
         <section id="early-access" className="home-sec" aria-labelledby="ea-heading">
           <div className="card white home-ea">
             {done ? (
-              <div>
+              <div className="home-ea-done">
                 <div className="trace" style={{ marginTop: 0 }}>
                   <span className="c"><Icon name="check" style={{ width: 16, height: 16, strokeWidth: 2.6 }} /></span>
                   <span><b>{done.returning ? 'Your request is updated.' : 'You are on the early access list.'}</b></span>
@@ -217,13 +217,20 @@ export default function Home() {
               </div>
             ) : (
               <>
-                <div className="eyebrow">Pilot program</div>
-                <h2 id="ea-heading" style={{ fontSize: 30, marginTop: 6 }}>Get early access</h2>
-                <p className="sub" style={{ fontSize: 16, marginTop: 6 }}>
-                  We are onboarding our first youth programs now. Early testers get free access, hands-on setup help, and a direct line to our team.
-                </p>
+                <div className="home-ea-intro">
+                  <div className="eyebrow">Pilot program</div>
+                  <h2 id="ea-heading" style={{ fontSize: 30, marginTop: 6 }}>Get early access</h2>
+                  <p className="sub" style={{ fontSize: 16, marginTop: 10, lineHeight: 1.55 }}>
+                    We are onboarding our first youth programs now. Early testers get free access, hands-on setup help, and a direct line to our team.
+                  </p>
+                  <div className="home-ea-perks">
+                    <span><Icon name="check" />Free access throughout the pilot</span>
+                    <span><Icon name="check" />We import your roster and print your first sheet with you</span>
+                    <span><Icon name="check" />Private workspace with nightly backups</span>
+                  </div>
+                </div>
 
-                <form onSubmit={submit} style={{ marginTop: 22, display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <form className="home-ea-form" onSubmit={submit}>
                   <div className="form-two">
                     <label className="field">
                       Your name

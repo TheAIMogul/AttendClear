@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { ScenarioResult } from '../../shared/types';
 import { respond } from './ai';
 import { refreshFollowups } from './followups';
-import { notPrivateKidSql } from './privacy';
+import { isSessionPrivate, notPrivateKidSql } from './privacy';
 import { type Env, HttpError, addDays, md, nameScore, normalize, nowISO, stripAccents, time12 } from './util';
 
 type Row = Record<string, any>;
@@ -209,10 +209,20 @@ export async function listScenarios(env: Env, orgId: number): Promise<ScenarioRe
 }
 
 /** Render a sheet photo for sessions that have no camera photo (built datasets). Same geometry as the printed template. */
-export async function sheetSvg(env: Env, orgId: number, sessionId: number): Promise<string> {
+export async function sheetSvg(env: Env, orgId: number, sessionId: number, includePrivate = false): Promise<string> {
   const s = await env.DB.prepare(`SELECT s.*, m.full_name FROM sessions s LEFT JOIN mentors m ON m.id=s.facilitator_mentor_id AND m.org_id=s.org_id WHERE s.id=? AND s.org_id=?`).bind(sessionId, orgId).first<Row>();
   if (!s) throw new HttpError(404, 'no_session', 'No such sheet');
-  const rows = (await env.DB.prepare(`SELECT raw_text, mark, row_index FROM attendance WHERE org_id=? AND session_id=? ORDER BY row_index`).bind(orgId, sessionId).all()).results as Row[];
+  if (!includePrivate && (await isSessionPrivate(env, orgId, sessionId))) {
+    throw new HttpError(404, 'no_session', 'No such sheet');
+  }
+  const privKidClause = includePrivate ? '' : ` AND (a.kid_id IS NULL OR ${notPrivateKidSql('k')})`;
+  const rows = (await env.DB.prepare(
+    `SELECT a.raw_text, a.mark, a.row_index
+     FROM attendance a
+     LEFT JOIN kids k ON k.id=a.kid_id AND k.org_id=a.org_id
+     WHERE a.org_id=? AND a.session_id=?${privKidClause}
+     ORDER BY a.row_index`,
+  ).bind(orgId, sessionId).all()).results as Row[];
   const esc = (x: string) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
   const hand = `font-family="Bradley Hand, 'Segoe Print', 'Comic Sans MS', cursive" fill="#1b2a6b"`;
   const n = Math.max(16, rows.length);

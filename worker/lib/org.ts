@@ -74,10 +74,10 @@ export async function getOrg(env: Env, orgId: number): Promise<OrgSettings> {
   throw new HttpError(404, 'no_org', 'Organization not found.');
 }
 
-export async function listPrograms(env: Env, orgId: number): Promise<ProgramItem[]> {
+export async function listPrograms(env: Env, orgId: number, includePrivate = true): Promise<ProgramItem[]> {
   const rows = (await env.DB.prepare(
     `SELECT id, slug, name, is_private, archived_at, created_at
-     FROM programs WHERE org_id = ?
+     FROM programs WHERE org_id = ?${includePrivate ? '' : ' AND is_private = 0'}
      ORDER BY (archived_at IS NOT NULL) ASC, id ASC`,
   ).bind(orgId).all()).results as {
     id: number;
@@ -106,9 +106,9 @@ export async function listSites(env: Env, orgId: number): Promise<SiteItem[]> {
   return rows;
 }
 
-export async function getOrgSettingsResponse(env: Env, orgId: number, role: Role): Promise<OrgSettingsResponse> {
+export async function getOrgSettingsResponse(env: Env, orgId: number, role: Role, includePrivate = role === 'owner'): Promise<OrgSettingsResponse> {
   const org = await getOrg(env, orgId);
-  const [programs, sites] = await Promise.all([listPrograms(env, orgId), listSites(env, orgId)]);
+  const [programs, sites] = await Promise.all([listPrograms(env, orgId, includePrivate), listSites(env, orgId)]);
   return {
     org: {
       id: org.id,

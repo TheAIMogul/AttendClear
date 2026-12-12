@@ -7,17 +7,18 @@ export interface SheetReadParams {
   orgId: number;
   sessionId: number;
   origin: string;
+  includePrivate?: boolean;
 }
 
 export class SheetReadWorkflow extends WorkflowEntrypoint<Env, SheetReadParams> {
   async run(event: WorkflowEvent<SheetReadParams>, step: WorkflowStep) {
-    const { orgId, sessionId, origin } = event.payload;
+    const { orgId, sessionId, origin, includePrivate = false } = event.payload;
     try {
       const validated = await step.do('validate-photo', async () => {
         await this.env.DB.prepare(
           `UPDATE sessions SET workflow_status = 'running', workflow_error = NULL WHERE id = ? AND org_id = ?`,
         ).bind(sessionId, orgId).run();
-        return validatePhotoStep(this.env, orgId, sessionId);
+        return validatePhotoStep(this.env, orgId, sessionId, includePrivate);
       });
 
       if (validated.cached_read) {
@@ -38,7 +39,7 @@ export class SheetReadWorkflow extends WorkflowEntrypoint<Env, SheetReadParams> 
       const matched = await step.do(
         'match-roster',
         { retries: { limit: 2, delay: '2 seconds', backoff: 'exponential' }, timeout: '45 seconds' },
-        async () => matchRosterStep(this.env, orgId, sessionId, vision),
+        async () => matchRosterStep(this.env, orgId, sessionId, vision, includePrivate),
       );
 
       const readResp = await step.do('score-preview', async () => scorePreviewStep(this.env, orgId, matched));

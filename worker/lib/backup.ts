@@ -153,6 +153,23 @@ export async function restoreOrgBackup(
   const targetOrg = await env.DB.prepare(`SELECT id FROM organizations WHERE id = ?`).bind(targetOrgId).first();
   if (!targetOrg) throw new HttpError(404, 'no_org', 'Target organization does not exist.');
 
+  // Validate every restored session photo_key stays strictly inside the target org prefix (no cross-org R2 references).
+  const expectedPhotoPrefix = `org/${targetOrgId}/`;
+  for (const r of payload.tables.sessions || []) {
+    if (r.photo_key != null && String(r.photo_key) !== '') {
+      const pk = String(r.photo_key);
+      if (!pk.startsWith(expectedPhotoPrefix) || pk.includes('..') || pk.includes('\\')) {
+        throw new HttpError(400, 'invalid_photo_key', 'Backup contains a photo_key outside the target organization.');
+      }
+    }
+    if (typeof r.photo_url === 'string' && r.photo_url.startsWith('/api/photos/')) {
+      const urlKey = r.photo_url.slice('/api/photos/'.length);
+      if (!urlKey.startsWith(expectedPhotoPrefix) || urlKey.includes('..') || urlKey.includes('\\')) {
+        throw new HttpError(400, 'invalid_photo_key', 'Backup contains a photo_url outside the target organization.');
+      }
+    }
+  }
+
   const programMap = new Map<number, number>();
   const siteMap = new Map<number, number>();
   const familyMap = new Map<number, number>();

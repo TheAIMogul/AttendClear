@@ -13,7 +13,7 @@ import * as imports from './lib/imports';
 import * as integrations from './lib/integrations';
 import * as messaging from './lib/messaging';
 import * as orgLib from './lib/org';
-import { isProgramPrivate, notPrivateKidSql } from './lib/privacy';
+import { canSeePrivate, isFollowupPrivate, isSessionPrivate, notPrivateKidSql } from './lib/privacy';
 import * as printable from './lib/printable';
 import { DEMO_RESET, EARLY_TESTER_IP, SCENARIO_GLOBAL, SCENARIO_IP, SIGNUP_IP, ipKey, pruneRateLimits, takeSlot } from './lib/ratelimit';
 import { renderReportPdf } from './lib/report-pdf';
@@ -49,15 +49,31 @@ const CSP_HEADER = [
   "form-action 'self'",
 ].join('; ');
 
+const PERMISSIONS_POLICY_HEADER = 'camera=(self), microphone=(), geolocation=(), payment=()';
+const HSTS_HEADER = 'max-age=31536000; includeSubDomains';
+
 const ALLOWED_PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/heic']);
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-function applySecurityHeaders(res: Response): Response {
+function isHttpsUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    return new URL(url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function applySecurityHeaders(res: Response, reqUrl?: string): Response {
   const headers = new Headers(res.headers);
   headers.set('Content-Security-Policy', CSP_HEADER);
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('X-Frame-Options', 'DENY');
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  headers.set('Permissions-Policy', PERMISSIONS_POLICY_HEADER);
+  if (isHttpsUrl(reqUrl)) {
+    headers.set('Strict-Transport-Security', HSTS_HEADER);
+  }
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
@@ -71,6 +87,10 @@ const requireOwner = (c: Context<App>, mode: AppMode, action: string) => {
     throw new HttpError(403, 'forbidden', `Only organization owners can ${action}.`);
   }
 };
+const isOwnerRole = (c: Context<App>, mode: AppMode): boolean =>
+  mode === 'demo' || c.get('auth')?.role === 'owner';
+const allowPrivate = (c: Context<App>, mode: AppMode): boolean =>
+  canSeePrivate(mode, c.get('auth')?.role);
 const staffDisplayName = (c: Context<App>, mode: AppMode): string => {
   if (mode === 'demo') return c.env.STAFF_NAME;
   const a = c.get('auth');
@@ -81,11 +101,11 @@ const staffDisplayName = (c: Context<App>, mode: AppMode): string => {
 /* ---------- Demo auto-reset: any successful write marks the data changed; the cron restores it an hour later ---------- */
 const NOT_DEMO_DATA = new Set(['/api/early-testers', '/api/demo/reset']);
 const resetDemo = async (env: Env) => {
-  await env.DB.batch([env.DB.prepare('DELETE FROM scenarios'), ...SEED_STATEMENTS.map((s) => env.DB.prepare(s)), env.DB.prepare(`UPDATE demo_state SET changed_at = NULL WHERE id = 1`)]);
+  await env.DB.batch([env.DB.prepare('DELETE FROM scenarios WHERE org_id = 1'), ...SEED_STATEMENTS.map((s) => env.DB.prepare(s)), env.DB.prepare(`UPDATE demo_state SET changed_at = NULL WHERE id = 1`)]);
 };
 const RESET_AFTER = '-1 hour';
-const fu = async (env: Env, orgId: number, id: number): Promise<FollowupItem> => {
-  const [item] = await views.followupItems(env, orgId, 'fu.id=?', id);
+const fu = async (env: Env, orgId: number, id: number, includePrivate = false): Promise<FollowupItem> => {
+  const [item] = await views.followupItems(env, orgId, 'fu.id=?', [id], includePrivate);
   if (!item) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
   return item;
 };
@@ -126,14 +146,14 @@ export function createApp(mode: AppMode) {
 
   app.use('*', async (c, next) => {
     await next();
-    c.res = applySecurityHeaders(c.res);
+    c.res = applySecurityHeaders(c.res, c.req.url);
   });
 
   app.onError((err, c) => {
-    if (err instanceof RateLimitError) return applySecurityHeaders(rateLimited(c, err.retryAfter, err.message));
-    if (err instanceof HttpError) return applySecurityHeaders(c.json({ error: { code: err.code, message: err.message } }, err.status as 400));
+    if (err instanceof RateLimitError) return applySecurityHeaders(rateLimited(c, err.retryAfter, err.message), c.req.url);
+    if (err instanceof HttpError) return applySecurityHeaders(c.json({ error: { code: err.code, message: err.message } }, err.status as 400), c.req.url);
     console.error(err);
-    return applySecurityHeaders(c.json({ error: { code: 'server_error', message: 'Something went wrong on our side. Try again.' } }, 500));
+    return applySecurityHeaders(c.json({ error: { code: 'server_error', message: 'Something went wrong on our side. Try again.' } }, 500), c.req.url);
   });
 
   if (mode === 'demo') {
@@ -263,7 +283,13 @@ export function createApp(mode: AppMode) {
       return c.json(await backup.exportOrgBackup(c.env, c.get('orgId')), 201);
     });
     app.post('/api/org/backups/restore', async (c) => {
-      if (c.env.ALLOW_RESTORE !== 'true') {
+      const host = new URL(c.req.url).hostname.toLowerCase();
+      if (
+        c.env.ALLOW_RESTORE !== 'true'
+        || c.env.ENV_NAME === 'production'
+        || host === 'attendclear.com'
+        || host === 'www.attendclear.com'
+      ) {
         return c.json({ error: { code: 'not_found', message: 'No such endpoint.' } }, 404);
       }
       requireOwner(c, mode, 'restore backups');
@@ -293,55 +319,59 @@ export function createApp(mode: AppMode) {
     });
   }
 
-  app.get('/api/org/settings', async (c) => c.json(await orgLib.getOrgSettingsResponse(c.env, c.get('orgId'), c.get('auth')?.role ?? 'owner')));
+  app.get('/api/org/settings', async (c) => c.json(await orgLib.getOrgSettingsResponse(c.env, c.get('orgId'), c.get('auth')?.role ?? 'owner', allowPrivate(c, mode))));
 
   /* ---------- Today ---------- */
-  app.get('/api/week', async (c) => c.json(await views.week(c.env, c.get('orgId'), staffDisplayName(c, mode))));
+  app.get('/api/week', async (c) => c.json(await views.week(c.env, c.get('orgId'), staffDisplayName(c, mode), allowPrivate(c, mode))));
 
   /* ---------- Snap, Printable QR Sheets & Manual Attendance ---------- */
   if (mode === 'demo') {
     app.get('/api/sheets/samples', async (c) => c.json(await sheets.samples(c.env, c.get('orgId'))));
     app.post('/api/sheets/samples/:key/capture', async (c) => c.json(await sheets.captureSample(c.env, c.get('orgId'), origin(c), c.req.param('key'))));
   }
-  app.post('/api/sheets/printable', async (c) => c.json(await printable.createPrintableSheet(c.env, c.get('orgId'), await c.req.json<CreatePrintableSheetRequest>(), staffDisplayName(c, mode)), 201));
-  app.get('/api/sheets/printable', async (c) => c.json(await printable.listPrintableSheets(c.env, c.get('orgId'))));
-  app.get('/api/sheets/printable/:id', async (c) => c.json(await printable.getPrintableSheet(c.env, c.get('orgId'), Number(c.req.param('id')))));
+  app.post('/api/sheets/printable', async (c) => c.json(await printable.createPrintableSheet(c.env, c.get('orgId'), await c.req.json<CreatePrintableSheetRequest>(), staffDisplayName(c, mode), allowPrivate(c, mode)), 201));
+  app.get('/api/sheets/printable', async (c) => c.json(await printable.listPrintableSheets(c.env, c.get('orgId'), allowPrivate(c, mode))));
+  app.get('/api/sheets/printable/:id', async (c) => c.json(await printable.getPrintableSheet(c.env, c.get('orgId'), Number(c.req.param('id')), allowPrivate(c, mode))));
   app.get('/api/sessions/roster', async (c) => {
     const pid = c.req.query('program_id');
     const sid = c.req.query('site_id');
     return c.json(await printable.getSessionRoster(c.env, c.get('orgId'), {
       program_id: pid ? Number(pid) : undefined,
       site_id: sid ? Number(sid) : undefined,
-    }));
+    }, allowPrivate(c, mode)));
   });
-  app.post('/api/sessions/manual', async (c) => c.json(await printable.createManualSession(c.env, c.get('orgId'), await c.req.json<ManualAttendanceRequest>(), staffDisplayName(c, mode)), 201));
+  app.post('/api/sessions/manual', async (c) => c.json(await printable.createManualSession(c.env, c.get('orgId'), await c.req.json<ManualAttendanceRequest>(), staffDisplayName(c, mode), allowPrivate(c, mode)), 201));
   app.post('/api/sheets/upload', async (c) => {
     const form = await c.req.formData();
     const qrRaw = form.get('qr_payload');
     const qrPayload = typeof qrRaw === 'string' ? qrRaw : null;
-    return c.json(await sheets.upload(c.env, c.get('orgId'), form.get('photo') as unknown as File, staffDisplayName(c, mode), qrPayload));
+    return c.json(await sheets.upload(c.env, c.get('orgId'), form.get('photo') as unknown as File, staffDisplayName(c, mode), qrPayload, allowPrivate(c, mode)));
   });
-  app.post('/api/sheets/:id/read', async (c) => c.json(await sheets.read(c.env, c.get('orgId'), origin(c), Number(c.req.param('id')))));
+  app.post('/api/sheets/:id/read', async (c) => c.json(await sheets.read(c.env, c.get('orgId'), origin(c), Number(c.req.param('id')), allowPrivate(c, mode))));
   app.post('/api/sheets/:id/read-workflow', async (c) => {
     const orgId = c.get('orgId');
     const id = Number(c.req.param('id'));
+    const includePriv = allowPrivate(c, mode);
     const s = await c.env.DB.prepare(`SELECT id, status, workflow_id, read_json FROM sessions WHERE id=? AND org_id=?`).bind(id, orgId).first<{ id: number; status: string; workflow_id: string | null; read_json: string | null }>();
     if (!s) throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+    if (!includePriv && (await isSessionPrivate(c.env, orgId, id))) {
+      throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+    }
     if (s.status === 'read' || s.status === 'confirmed') {
       return c.json({ session_id: id, workflow_id: s.workflow_id || `cached-${id}`, status: 'complete' as const });
     }
     const workflowId = `sheet-${orgId}-${id}-${Date.now()}`;
     await c.env.SHEET_READ_WORKFLOW.create({
       id: workflowId,
-      params: { orgId, sessionId: id, origin: origin(c) },
+      params: { orgId, sessionId: id, origin: origin(c), includePrivate: includePriv },
     });
     await c.env.DB.prepare(`UPDATE sessions SET workflow_id=?, workflow_status='running', workflow_error=NULL WHERE id=? AND org_id=?`)
       .bind(workflowId, id, orgId).run();
     return c.json({ session_id: id, workflow_id: workflowId, status: 'running' as const });
   });
-  app.get('/api/sheets/:id/status', async (c) => c.json(await sheets.getSheetStatus(c.env, c.get('orgId'), Number(c.req.param('id')))));
-  app.post('/api/sheets/:id/confirm', async (c) => c.json(await sheets.confirm(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json<ConfirmRequest>(), staffDisplayName(c, mode))));
-  app.get('/api/sheets/:id/image.svg', async (c) => c.body(await sheetSvg(c.env, c.get('orgId'), Number(c.req.param('id'))), 200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': mode === 'product' ? 'private, no-store' : 'public, max-age=300' }));
+  app.get('/api/sheets/:id/status', async (c) => c.json(await sheets.getSheetStatus(c.env, c.get('orgId'), Number(c.req.param('id')), allowPrivate(c, mode))));
+  app.post('/api/sheets/:id/confirm', async (c) => c.json(await sheets.confirm(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json<ConfirmRequest>(), staffDisplayName(c, mode), allowPrivate(c, mode))));
+  app.get('/api/sheets/:id/image.svg', async (c) => c.body(await sheetSvg(c.env, c.get('orgId'), Number(c.req.param('id')), allowPrivate(c, mode)), 200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': mode === 'product' ? 'private, no-store' : 'public, max-age=300' }));
   app.get('/api/photos/*', async (c) => {
     const key = c.req.path.replace(/^\/api\/photos\//, '');
     if (!key || key.startsWith('/') || key.includes('..') || key.includes('\\')) {
@@ -350,6 +380,20 @@ export function createApp(mode: AppMode) {
     const orgId = c.get('orgId');
     if (mode === 'product' && !key.startsWith(`org/${orgId}/`)) {
       return c.json({ error: { code: 'not_found', message: 'Photo not found' } }, 404);
+    }
+    // R2-1: In product mode when caller cannot see private programs, block private or unlinked session photos BEFORE hitting R2.
+    if (mode === 'product' && !allowPrivate(c, mode)) {
+      const sessRows = (await c.env.DB.prepare(
+        `SELECT id FROM sessions WHERE org_id = ? AND photo_key = ?`,
+      ).bind(orgId, key).all()).results as { id: number }[];
+      if (sessRows.length === 0) {
+        return c.json({ error: { code: 'not_found', message: 'Photo not found' } }, 404);
+      }
+      for (const row of sessRows) {
+        if (await isSessionPrivate(c.env, orgId, row.id)) {
+          return c.json({ error: { code: 'not_found', message: 'Photo not found' } }, 404);
+        }
+      }
     }
     const o = await c.env.PHOTOS.get(key);
     if (!o) return c.json({ error: { code: 'not_found', message: 'Photo not found' } }, 404);
@@ -370,6 +414,8 @@ export function createApp(mode: AppMode) {
   /* ---------- Calls ---------- */
   app.get('/api/calls', async (c) => {
     const orgId = c.get('orgId');
+    const includePriv = allowPrivate(c, mode);
+    const privKidClause = includePriv ? '' : ` AND ${notPrivateKidSql('k')}`;
     const status = c.req.query('status') || 'open';
     const where: Record<string, string> = {
       open: `fu.status='open' AND fu.severity IN ('call','urgent')`,
@@ -381,44 +427,54 @@ export function createApp(mode: AppMode) {
         SUM(fu.status='open' AND fu.severity IN ('call','urgent')) open, SUM(fu.status='sent') sent,
         SUM(fu.status IN ('replied','closed') AND fu.severity IN ('call','urgent')) replied, SUM(fu.status='open' AND fu.severity='watch') watch
         FROM followups fu JOIN kids k ON k.id=fu.kid_id AND k.org_id=fu.org_id
-        WHERE fu.org_id=? AND ${notPrivateKidSql('k')}`).bind(orgId).first()) as Record<string, number> | null;
-    let items = await views.followupItems(c.env, orgId, where[status] ?? where.open);
+        WHERE fu.org_id=?${privKidClause}`).bind(orgId).first()) as Record<string, number> | null;
+    let items = await views.followupItems(c.env, orgId, where[status] ?? where.open, [], includePriv);
     if (status === 'replied' || status === 'sent') items = items.sort((a, b) => (b.replied_at || b.sent_at || '').localeCompare(a.replied_at || a.sent_at || ''));
     return c.json({ counts: { open: counts?.open ?? 0, sent: counts?.sent ?? 0, replied: counts?.replied ?? 0, watch: counts?.watch ?? 0 }, items });
   });
-  app.get('/api/followups/:id', async (c) => c.json(await fu(c.env, c.get('orgId'), Number(c.req.param('id')))));
+  app.get('/api/followups/:id', async (c) => c.json(await fu(c.env, c.get('orgId'), Number(c.req.param('id')), allowPrivate(c, mode))));
   app.post('/api/followups/:id/send', async (c) => {
     const orgId = c.get('orgId');
     const id = Number(c.req.param('id'));
+    const includePriv = allowPrivate(c, mode);
+    if (!includePriv && (await isFollowupPrivate(c.env, orgId, id))) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
     const body = await c.req.json<{ channel?: 'whatsapp' | 'sms' | 'email' }>().catch(() => ({} as { channel?: 'whatsapp' | 'sms' | 'email' }));
     const channel = body.channel ?? (mode === 'product' ? 'email' : 'whatsapp');
     await messaging.send(c.env, orgId, c.executionCtx, id, channel, origin(c));
-    return c.json(await fu(c.env, orgId, id));
+    return c.json(await fu(c.env, orgId, id, includePriv));
   });
   app.post('/api/followups/:id/called', async (c) => {
     const orgId = c.get('orgId');
     const id = Number(c.req.param('id'));
+    const includePriv = allowPrivate(c, mode);
+    if (!includePriv && (await isFollowupPrivate(c.env, orgId, id))) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
     const body = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
     await messaging.markCalled(c.env, orgId, id, body.note);
-    return c.json(await fu(c.env, orgId, id));
+    return c.json(await fu(c.env, orgId, id, includePriv));
   });
   app.post('/api/followups/:id/replied', async (c) => {
     const orgId = c.get('orgId');
     const id = Number(c.req.param('id'));
+    const includePriv = allowPrivate(c, mode);
+    if (!includePriv && (await isFollowupPrivate(c.env, orgId, id))) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
     const body = await c.req.json<{ body?: string }>().catch(() => ({} as { body?: string }));
     await messaging.markReplied(c.env, orgId, id, body.body);
-    return c.json(await fu(c.env, orgId, id));
+    return c.json(await fu(c.env, orgId, id, includePriv));
   });
   app.post('/api/followups/:id/not-needed', async (c) => {
     const orgId = c.get('orgId');
     const id = Number(c.req.param('id'));
+    const includePriv = allowPrivate(c, mode);
+    if (!includePriv && (await isFollowupPrivate(c.env, orgId, id))) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
     await messaging.markNotNeeded(c.env, orgId, id);
-    return c.json(await fu(c.env, orgId, id));
+    return c.json(await fu(c.env, orgId, id, includePriv));
   });
   app.post('/api/followups/:id/regenerate', async (c) => {
     const orgId = c.get('orgId');
     const org = await orgLib.getOrg(c.env, orgId);
     const id = Number(c.req.param('id'));
+    const includePriv = allowPrivate(c, mode);
+    if (!includePriv && (await isFollowupPrivate(c.env, orgId, id))) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
     const body = await c.req.json<{ language?: Lang }>().catch(() => ({} as { language?: Lang }));
     const row = await c.env.DB.prepare('SELECT kid_id, language, facts_json FROM followups WHERE id=? AND org_id=?').bind(id, orgId).first<Record<string, any>>();
     if (!row) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
@@ -429,37 +485,39 @@ export function createApp(mode: AppMode) {
     const facts = JSON.parse(row.facts_json || '[]');
     await c.env.DB.prepare('UPDATE followups SET draft_text=?, draft_translation=?, language=?, facts_json=?, updated_at=? WHERE id=? AND org_id=?')
       .bind(d.message, d.english, lang, JSON.stringify({ facts: Array.isArray(facts) ? facts : facts.facts, highlights: d.highlights }), nowISO(c.env, org.time_zone), id, orgId).run();
-    return c.json(await fu(c.env, orgId, id));
+    return c.json(await fu(c.env, orgId, id, includePriv));
   });
   app.patch('/api/followups/:id', async (c) => {
     const orgId = c.get('orgId');
     const org = await orgLib.getOrg(c.env, orgId);
     const id = Number(c.req.param('id'));
+    const includePriv = allowPrivate(c, mode);
     const exists = await c.env.DB.prepare('SELECT id FROM followups WHERE id=? AND org_id=?').bind(id, orgId).first();
     if (!exists) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
+    if (!includePriv && (await isFollowupPrivate(c.env, orgId, id))) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
     const { draft_text } = await c.req.json<{ draft_text: string }>();
     if (!draft_text?.trim()) throw new HttpError(400, 'empty', 'The message is empty.');
     await c.env.DB.prepare('UPDATE followups SET draft_text=?, draft_translation=NULL, updated_at=? WHERE id=? AND org_id=?').bind(draft_text.trim(), nowISO(c.env, org.time_zone), id, orgId).run();
-    return c.json(await fu(c.env, orgId, id));
+    return c.json(await fu(c.env, orgId, id, includePriv));
   });
 
   /* ---------- People & Roster CRUD ---------- */
-  app.get('/api/kids', async (c) => c.json(await views.kidList(c.env, c.get('orgId'), { q: c.req.query('q'), program: c.req.query('program'), site: c.req.query('site'), flag: c.req.query('flag') })));
-  app.post('/api/kids', async (c) => c.json(await roster.createKid(c.env, c.get('orgId'), await c.req.json<CreateKidRequest>(), staffDisplayName(c, mode)), 201));
-  app.get('/api/kids/:id', async (c) => { const k = await views.kidDetail(c.env, c.get('orgId'), Number(c.req.param('id'))); if (!k) throw new HttpError(404, 'no_kid', 'No such kid.'); return c.json(k); });
+  app.get('/api/kids', async (c) => c.json(await views.kidList(c.env, c.get('orgId'), { q: c.req.query('q'), program: c.req.query('program'), site: c.req.query('site'), flag: c.req.query('flag') }, allowPrivate(c, mode))));
+  app.post('/api/kids', async (c) => c.json(await roster.createKid(c.env, c.get('orgId'), await c.req.json<CreateKidRequest>(), staffDisplayName(c, mode), allowPrivate(c, mode)), 201));
+  app.get('/api/kids/:id', async (c) => { const k = await views.kidDetail(c.env, c.get('orgId'), Number(c.req.param('id')), allowPrivate(c, mode)); if (!k) throw new HttpError(404, 'no_kid', 'No such kid.'); return c.json(k); });
   app.post('/api/kids/:id/exit', async (c) => {
     const body = await c.req.json<ExitKidRequest>().catch(() => ({} as ExitKidRequest));
-    return c.json(await roster.exitKid(c.env, c.get('orgId'), Number(c.req.param('id')), body.note, staffDisplayName(c, mode)));
+    return c.json(await roster.exitKid(c.env, c.get('orgId'), Number(c.req.param('id')), body.note, staffDisplayName(c, mode), allowPrivate(c, mode)));
   });
-  app.get('/api/families', async (c) => c.json(await views.familyList(c.env, c.get('orgId'))));
-  app.get('/api/families/:id', async (c) => { const f = await views.familyDetail(c.env, c.get('orgId'), Number(c.req.param('id'))); if (!f) throw new HttpError(404, 'no_family', 'No such family.'); return c.json(f); });
+  app.get('/api/families', async (c) => c.json(await views.familyList(c.env, c.get('orgId'), allowPrivate(c, mode))));
+  app.get('/api/families/:id', async (c) => { const f = await views.familyDetail(c.env, c.get('orgId'), Number(c.req.param('id')), allowPrivate(c, mode)); if (!f) throw new HttpError(404, 'no_family', 'No such family.'); return c.json(f); });
   app.post('/api/families/:id/consent', async (c) => {
     const body = await c.req.json<{ consent?: boolean; method?: string }>().catch(() => ({}));
-    return c.json(await emailMsg.recordConsent(c.env, c.get('orgId'), Number(c.req.param('id')), body, staffDisplayName(c, mode)));
+    return c.json(await emailMsg.recordConsent(c.env, c.get('orgId'), Number(c.req.param('id')), body, staffDisplayName(c, mode), allowPrivate(c, mode)));
   });
-  app.get('/api/mentors', async (c) => c.json(await views.mentorList(c.env, c.get('orgId'))));
-  app.get('/api/mentors/:id', async (c) => { const m = await views.mentorDetail(c.env, c.get('orgId'), Number(c.req.param('id'))); if (!m) throw new HttpError(404, 'no_mentor', 'No such mentor.'); return c.json(m); });
-  app.get('/api/signups', async (c) => c.json(await views.signupList(c.env, c.get('orgId'))));
+  app.get('/api/mentors', async (c) => c.json(await views.mentorList(c.env, c.get('orgId'), allowPrivate(c, mode))));
+  app.get('/api/mentors/:id', async (c) => { const m = await views.mentorDetail(c.env, c.get('orgId'), Number(c.req.param('id')), allowPrivate(c, mode)); if (!m) throw new HttpError(404, 'no_mentor', 'No such mentor.'); return c.json(m); });
+  app.get('/api/signups', async (c) => c.json(await views.signupList(c.env, c.get('orgId'), allowPrivate(c, mode))));
   app.post('/api/signups', async (c) => {
     const rl = await takeSlot(c.env.DB, 'signups:ip', await ipKey(c.req.raw), SIGNUP_IP.limit, SIGNUP_IP.windowSec);
     if (!rl.allowed) return rateLimited(c, rl.retryAfter, 'Too many submissions right now. Please try again later.');
@@ -501,14 +559,14 @@ export function createApp(mode: AppMode) {
     return c.json(await imports.undoImport(c.env, c.get('orgId'), Number(c.req.param('id'))));
   });
 
-  app.get('/api/search', async (c) => c.json(await views.search(c.env, c.get('orgId'), c.req.query('q') || '')));
+  app.get('/api/search', async (c) => c.json(await views.search(c.env, c.get('orgId'), c.req.query('q') || '', allowPrivate(c, mode))));
 
   /* ---------- Live edits ---------- */
-  app.get('/api/live', async (c) => c.json(await edits.liveSummary(c.env, c.get('orgId'))));
-  app.patch('/api/attendance/:id', async (c) => { const { mark } = await c.req.json<{ mark: Mark }>(); return c.json(await edits.editAttendance(c.env, c.get('orgId'), Number(c.req.param('id')), mark, staffDisplayName(c, mode))); });
-  app.patch('/api/sessions/:id/attendance', async (c) => { const b = await c.req.json<{ kid_id: number; mark: Mark }>(); return c.json(await edits.addAttendance(c.env, c.get('orgId'), Number(c.req.param('id')), Number(b.kid_id), b.mark, staffDisplayName(c, mode))); });
-  app.patch('/api/kids/:id', async (c) => c.json(await edits.editKid(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json(), staffDisplayName(c, mode))));
-  app.patch('/api/families/:id', async (c) => c.json(await edits.editFamily(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json(), staffDisplayName(c, mode))));
+  app.get('/api/live', async (c) => c.json(await edits.liveSummary(c.env, c.get('orgId'), allowPrivate(c, mode))));
+  app.patch('/api/attendance/:id', async (c) => { const { mark } = await c.req.json<{ mark: Mark }>(); return c.json(await edits.editAttendance(c.env, c.get('orgId'), Number(c.req.param('id')), mark, staffDisplayName(c, mode), allowPrivate(c, mode))); });
+  app.patch('/api/sessions/:id/attendance', async (c) => { const b = await c.req.json<{ kid_id: number; mark: Mark }>(); return c.json(await edits.addAttendance(c.env, c.get('orgId'), Number(c.req.param('id')), Number(b.kid_id), b.mark, staffDisplayName(c, mode), allowPrivate(c, mode))); });
+  app.patch('/api/kids/:id', async (c) => c.json(await edits.editKid(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json(), staffDisplayName(c, mode), { isOwner: isOwnerRole(c, mode), includePrivate: allowPrivate(c, mode) })));
+  app.patch('/api/families/:id', async (c) => c.json(await edits.editFamily(c.env, c.get('orgId'), Number(c.req.param('id')), await c.req.json(), staffDisplayName(c, mode), allowPrivate(c, mode))));
 
   /* ---------- Report ---------- */
   const periodQuery = (c: Context<App>): views.PeriodQuery => ({
@@ -516,11 +574,11 @@ export function createApp(mode: AppMode) {
     start: c.req.query('start'),
     end: c.req.query('end'),
   });
-  app.get('/api/report', async (c) => c.json(await views.report(c.env, c.get('orgId'), periodQuery(c))));
+  app.get('/api/report', async (c) => c.json(await views.report(c.env, c.get('orgId'), periodQuery(c), allowPrivate(c, mode))));
   app.get('/api/report/export.pdf', async (c) => {
     const orgId = c.get('orgId');
     const org = await orgLib.getOrg(c.env, orgId);
-    const rep = await views.report(c.env, orgId, periodQuery(c));
+    const rep = await views.report(c.env, orgId, periodQuery(c), allowPrivate(c, mode));
     const bytes = await renderReportPdf(rep);
     const filename = `${org.slug}-report-${rep.quarter}.pdf`;
     return new Response(bytes as unknown as BodyInit, {
@@ -534,32 +592,23 @@ export function createApp(mode: AppMode) {
   });
   app.get('/api/report/evidence/:ref', async (c) => {
     const orgId = c.get('orgId');
+    const includePriv = allowPrivate(c, mode);
     const ref = decodeURIComponent(c.req.param('ref'));
     if (ref.startsWith('session:')) {
       const id = Number(ref.split(':')[1]);
       const s = await c.env.DB.prepare(`SELECT s.*, m.full_name fac FROM sessions s LEFT JOIN mentors m ON m.id=s.facilitator_mentor_id AND m.org_id=s.org_id WHERE s.id=? AND s.org_id=?`).bind(id, orgId).first<Record<string, any>>();
       if (!s) throw new HttpError(404, 'no_session', 'No such sheet.');
-      const isPrivate = await isProgramPrivate(c.env, orgId, s.program_id, s.program);
-      if (isPrivate) {
-        const agg = (await c.env.DB.prepare(`SELECT COUNT(*) total, SUM(mark='present') p, SUM(mark='absent') a, SUM(mark='unclear') u FROM attendance WHERE org_id=? AND session_id=?`).bind(orgId, id).first()) as Record<string, number> | null;
-        const p = agg?.p ?? 0, a = agg?.a ?? 0, u = agg?.u ?? 0, total = agg?.total ?? 0;
-        return c.json({
-          ref,
-          title: `${s.site} · ${s.held_at}`,
-          value: `${total} lines`,
-          formula: `${p} here · ${a} missed · ${u} unclear. Private program: aggregate counts only, no names shown.`,
-          summary: 'Private program: aggregate counts only, no names shown.',
-          sessions: [],
-          records: [],
-        });
+      if (!includePriv && (await isSessionPrivate(c.env, orgId, id))) {
+        throw new HttpError(404, 'no_session', 'No such sheet.');
       }
-      const rows = (await c.env.DB.prepare(`SELECT a.*, k.first_name, k.last_name FROM attendance a LEFT JOIN kids k ON k.id=a.kid_id AND k.org_id=a.org_id WHERE a.org_id=? AND a.session_id=? AND (a.kid_id IS NULL OR ${notPrivateKidSql('k')}) ORDER BY a.row_index`).bind(orgId, id).all()).results as Record<string, any>[];
+      const privKidClause = includePriv ? '' : ` AND (a.kid_id IS NULL OR ${notPrivateKidSql('k')})`;
+      const rows = (await c.env.DB.prepare(`SELECT a.*, k.first_name, k.last_name FROM attendance a LEFT JOIN kids k ON k.id=a.kid_id AND k.org_id=a.org_id WHERE a.org_id=? AND a.session_id=?${privKidClause} ORDER BY a.row_index`).bind(orgId, id).all()).results as Record<string, any>[];
       const p = rows.filter((r) => r.mark === 'present').length, a = rows.filter((r) => r.mark === 'absent').length, u = rows.filter((r) => r.mark === 'unclear').length;
       return c.json({ ref, title: `${s.site} · ${s.held_at}`, value: `${rows.length} lines`, formula: `${p} here · ${a} missed · ${u} unclear. Captured ${String(s.captured_at || '').slice(0, 16).replace('T', ' ')} by ${s.captured_by || 'staff'}.`, summary: '',
         sessions: [{ session_id: id, held_at: s.held_at, site: s.site, program: s.program, facilitator: s.fac, present: p, absent: a, unclear: u, rate: p + a ? Math.round((p / (p + a)) * 1000) / 10 : null, photo_url: s.photo_url }],
         records: rows.map((r) => ({ session_id: id, held_at: s.held_at, site: s.site, row_index: r.row_index, raw_text: r.raw_text, mark: r.mark, kid_name: r.first_name ? `${r.first_name} ${r.last_name}` : null, probability: r.match_probability, photo_url: s.photo_url, bbox: r.bbox ? JSON.parse(r.bbox) : null, confirmed_at: r.confirmed_at })) });
     }
-    return c.json(await views.evidence(c.env, orgId, ref, periodQuery(c)));
+    return c.json(await views.evidence(c.env, orgId, ref, periodQuery(c), includePriv));
   });
   app.post('/api/report/snapshot', async (c) => {
     const orgId = c.get('orgId');
@@ -570,7 +619,7 @@ export function createApp(mode: AppMode) {
       start: body.start ?? c.req.query('start'),
       end: body.end ?? c.req.query('end'),
     };
-    const r = await views.report(c.env, orgId, q);
+    const r = await views.report(c.env, orgId, q, allowPrivate(c, mode));
     const built = nowISO(c.env, org.time_zone);
     const ins = await c.env.DB.prepare(`INSERT INTO report_snapshots (org_id, quarter_label, period_start, period_end, json, built_at) VALUES (?, ?, ?, ?, ?, ?)`).bind(orgId, r.quarter, r.period.start, r.period.end, JSON.stringify(r), built).run();
     return c.json({ id: Number(ins.meta.last_row_id), built_at: built });
@@ -578,17 +627,17 @@ export function createApp(mode: AppMode) {
 
   /* ---------- Integrations & exports (owner-only in product mode) ---------- */
   app.get('/api/integrations', async (c) => c.json(await integrations.list(c.env, c.get('orgId'))));
-  app.post('/api/integrations/:key/:verb', async (c) => c.json(await integrations.action(c.env, c.get('orgId'), c.req.param('key'), c.req.param('verb'))));
+  app.post('/api/integrations/:key/:verb', async (c) => c.json(await integrations.action(c.env, c.get('orgId'), c.req.param('key'), c.req.param('verb'), allowPrivate(c, mode))));
   app.get('/api/export/:name', async (c) => {
     requireOwner(c, mode, 'export personal data');
-    const f = await integrations.exportFile(c.env, c.get('orgId'), c.req.param('name'));
+    const f = await integrations.exportFile(c.env, c.get('orgId'), c.req.param('name'), allowPrivate(c, mode));
     return c.body(f.body, 200, { 'Content-Type': `${f.type}; charset=utf-8`, 'Content-Disposition': `attachment; filename="${f.filename}"` });
   });
   app.get('/api/calendar.ics', async (c) => {
     requireOwner(c, mode, 'export calendars');
     const org = await orgLib.getOrg(c.env, c.get('orgId'));
     const name = isDemo(c.env) ? 'tidepath-sessions.ics' : `${org.slug}-sessions.ics`;
-    return c.body(await integrations.calendar(c.env, c.get('orgId')), 200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
+    return c.body(await integrations.calendar(c.env, c.get('orgId'), allowPrivate(c, mode)), 200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
   });
 
   /* ---------- Demo-only routes (absent in product mode) ---------- */
@@ -632,9 +681,10 @@ export function createApp(mode: AppMode) {
   app.get('/api/about', async (c) => {
     const orgId = c.get('orgId');
     const org = await orgLib.getOrg(c.env, orgId);
+    const privKidClause = allowPrivate(c, mode) ? '' : ` AND ${notPrivateKidSql('k')}`;
     const ai = (await c.env.DB.prepare(`SELECT COUNT(*) n, COALESCE(SUM(cost_usd),0) usd FROM ai_calls WHERE org_id=?`).bind(orgId).first()) as Record<string, number> | null;
     const counts = (await c.env.DB.prepare(`SELECT
-      (SELECT COUNT(*) FROM kids k WHERE k.org_id=? AND ${notPrivateKidSql('k')}) kids,
+      (SELECT COUNT(*) FROM kids k WHERE k.org_id=?${privKidClause}) kids,
       (SELECT COUNT(*) FROM families WHERE org_id=?) families,
       (SELECT COUNT(*) FROM mentors WHERE org_id=?) mentors,
       (SELECT COUNT(*) FROM sessions WHERE org_id=?) sessions,
@@ -670,7 +720,7 @@ const productApp = createApp('product');
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const res = await (isDemo(env) ? demoApp : productApp).fetch(request, env, ctx);
-    return applySecurityHeaders(res);
+    return applySecurityHeaders(res, request.url);
   },
   async queue(batch: MessageBatch<emailMsg.OutboundEmailJob>, env: Env) {
     await emailMsg.processOutboundBatch(batch, env);

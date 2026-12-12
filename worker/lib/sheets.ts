@@ -7,7 +7,7 @@ import { decide, readSheet, type SheetRead } from './ai';
 import { featuresFor, refreshFollowups, ruleSeverity } from './followups';
 import { getOrg } from './org';
 import { parseQrPayload } from './printable';
-import { isProgramPrivate, notPrivateKidSql } from './privacy';
+import { isProgramPrivate, isSessionPrivate, notPrivateKidSql } from './privacy';
 import { type Env, HttpError, addDays, isDemo, md, nameScore, normalize, nowISO, sha256Hex, shortSite, time12, toBase64, todayISO } from './util';
 
 const HEIC_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1', 'heim', 'heis', 'hevm', 'hevs']);
@@ -35,12 +35,19 @@ type Row = Record<string, any>;
 const SITES = ['Citrus Grove MS', 'West Little River CC', 'Tidepath office'];
 const SITE_KEY: Record<string, string> = { 'Citrus Grove MS': 'CG', 'West Little River CC': 'WLR', 'Tidepath office': 'OFF' };
 
-async function resolveQrForOrg(env: Env, orgId: number, qrPayload?: string | null): Promise<{ printedSheetId: number; qrPayload: string } | null> {
+async function resolveQrForOrg(
+  env: Env,
+  orgId: number,
+  qrPayload?: string | null,
+  includePrivate = false,
+): Promise<{ printedSheetId: number; qrPayload: string } | null> {
   const parsed = parseQrPayload(qrPayload);
   // STRICT tenant check: ignore any QR belonging to another org
   if (!parsed || parsed.orgId !== orgId) return null;
-  const hit = await env.DB.prepare(`SELECT id FROM printed_sheets WHERE id = ? AND org_id = ?`).bind(parsed.sheetId, orgId).first<{ id: number }>();
+  const hit = await env.DB.prepare(`SELECT id, program_id, program FROM printed_sheets WHERE id = ? AND org_id = ?`)
+    .bind(parsed.sheetId, orgId).first<{ id: number; program_id: number | null; program: string | null }>();
   if (!hit) return null;
+  if (!includePrivate && (await isProgramPrivate(env, orgId, hit.program_id, hit.program))) return null;
   return { printedSheetId: hit.id, qrPayload: qrPayload!.trim() };
 }
 
@@ -53,14 +60,18 @@ async function storePhoto(
   t0: number,
   staffName?: string,
   qrPayload?: string | null,
+  includePrivate = false,
 ): Promise<UploadResponse> {
   const org = await getOrg(env, orgId);
   const sha = await sha256Hex(bytes);
-  const qr = await resolveQrForOrg(env, orgId, qrPayload);
+  const qr = await resolveQrForOrg(env, orgId, qrPayload, includePrivate);
 
   const existing = await env.DB.prepare('SELECT id, status, captured_at, photo_url, printed_sheet_id FROM sessions WHERE org_id=? AND photo_sha256=?')
     .bind(orgId, sha).first<Row>();
   if (existing) {
+    if (!includePrivate && (await isSessionPrivate(env, orgId, existing.id))) {
+      throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+    }
     if (existing.status === 'confirmed') {
       return {
         session_id: existing.id,
@@ -108,14 +119,21 @@ async function storePhoto(
   };
 }
 
-export async function upload(env: Env, orgId: number, file: File, staffName?: string, qrPayload?: string | null): Promise<UploadResponse> {
+export async function upload(
+  env: Env,
+  orgId: number,
+  file: File,
+  staffName?: string,
+  qrPayload?: string | null,
+  includePrivate = false,
+): Promise<UploadResponse> {
   const t0 = Date.now();
   if (!file || !file.size) throw new HttpError(400, 'no_photo', 'Attach a photo of the sheet.');
   if (file.size > 12 * 1024 * 1024) throw new HttpError(413, 'too_big', 'That photo is over 12 MB. Try again with a smaller one.');
   const bytes = await file.arrayBuffer();
   const detected = detectImageMime(bytes);
   if (!detected) throw new HttpError(400, 'invalid_photo', 'Upload a JPEG, PNG, or HEIC photo.');
-  return storePhoto(env, orgId, bytes, detected, null, t0, staffName, qrPayload);
+  return storePhoto(env, orgId, bytes, detected, null, t0, staffName, qrPayload, includePrivate);
 }
 
 export async function captureSample(env: Env, orgId: number, origin: string, key: string): Promise<UploadResponse> {
@@ -161,10 +179,18 @@ function parseProgram(env: Env, s: string): Program {
 }
 
 /** Candidate generation in code: blocking by site/program plus string similarity and the alias table. */
-async function candidatesFor(env: Env, orgId: number, rows: SheetRead['rows'], site: string, program: string) {
+async function candidatesFor(
+  env: Env,
+  orgId: number,
+  rows: SheetRead['rows'],
+  site: string,
+  program: string,
+  includePrivate = false,
+) {
+  const privKidClause = includePrivate ? '' : ` AND ${notPrivateKidSql('k')}`;
   const kids = (await env.DB.prepare(`SELECT k.id, k.first_name, k.last_name, k.preferred_name, k.grade, k.school, k.program, k.site,
       (SELECT m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id AND m.org_id=x.org_id WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL LIMIT 1) mentor
-    FROM kids k WHERE k.org_id=? AND ${notPrivateKidSql('k')} AND k.status != 'exited'`).bind(orgId).all()).results as Row[];
+    FROM kids k WHERE k.org_id=?${privKidClause} AND k.status != 'exited'`).bind(orgId).all()).results as Row[];
   const aliasRows = (await env.DB.prepare(`SELECT entity_id, raw_text FROM aliases WHERE org_id=? AND entity='kid'`).bind(orgId).all()).results as Row[];
   const aliasMap = new Map<number, string[]>();
   for (const a of aliasRows) aliasMap.set(a.entity_id, [...(aliasMap.get(a.entity_id) || []), a.raw_text]);
@@ -212,11 +238,19 @@ export interface MatchStepOutput {
   decisionsOk: boolean;
 }
 
-/** Step 1: Validate session ownership, confirmation status, and cache hit. */
-export async function validatePhotoStep(env: Env, orgId: number, sessionId: number): Promise<ValidateStepOutput> {
+/** Step 1: Validate session ownership, privacy, confirmation status, and cache hit. */
+export async function validatePhotoStep(
+  env: Env,
+  orgId: number,
+  sessionId: number,
+  includePrivate = false,
+): Promise<ValidateStepOutput> {
   const s = await env.DB.prepare('SELECT id, status, captured_at, held_at, photo_key, photo_url, photo_sha256, printed_sheet_id, read_json FROM sessions WHERE id=? AND org_id=?')
     .bind(sessionId, orgId).first<Row>();
   if (!s) throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+  if (!includePrivate && (await isSessionPrivate(env, orgId, sessionId))) {
+    throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+  }
   if (s.status === 'confirmed') throw new HttpError(409, 'already_captured', `This sheet was already captured on ${md(s.captured_at || s.held_at)}.`);
   let cached: ReadResponse | null = null;
   if (s.read_json) {
@@ -290,16 +324,28 @@ export async function visionReadStep(env: Env, orgId: number, origin: string, se
 }
 
 /** Step 3: QR-first header & pre-printed roster matching, with candidate blocking + Decisions fallback for walk-ins or non-QR sheets. */
-export async function matchRosterStep(env: Env, orgId: number, sessionId: number, vision: VisionStepOutput): Promise<MatchStepOutput> {
+export async function matchRosterStep(
+  env: Env,
+  orgId: number,
+  sessionId: number,
+  vision: VisionStepOutput,
+  includePrivate = false,
+): Promise<MatchStepOutput> {
   const org = await getOrg(env, orgId);
   const today = todayISO(env, org.time_zone);
   const tMatch = Date.now();
   const s = await env.DB.prepare(`SELECT id, printed_sheet_id FROM sessions WHERE id=? AND org_id=?`).bind(sessionId, orgId).first<Row>();
   if (!s) throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+  if (!includePrivate && (await isSessionPrivate(env, orgId, sessionId))) {
+    throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+  }
 
   const printed = s.printed_sheet_id
     ? await env.DB.prepare(`SELECT * FROM printed_sheets WHERE id=? AND org_id=?`).bind(s.printed_sheet_id, orgId).first<Row>()
     : null;
+  if (printed && !includePrivate && (await isProgramPrivate(env, orgId, printed.program_id, printed.program))) {
+    throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+  }
 
   const rows = vision.readOut.rows.filter((r) => r.name_as_written.trim());
   const parsedSite = parseSite(env, vision.readOut.header.site);
@@ -307,6 +353,9 @@ export async function matchRosterStep(env: Env, orgId: number, sessionId: number
   const siteId: number | null = printed ? (printed.site_id ?? null) : null;
   const program: Program = printed ? printed.program : parseProgram(env, vision.readOut.header.program);
   const programId: number | null = printed ? (printed.program_id ?? null) : null;
+  if (!includePrivate && (await isProgramPrivate(env, orgId, programId, program))) {
+    throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+  }
   const heldAt: string = printed ? printed.held_at : parseDate(vision.readOut.header.date, today);
 
   const facRaw = printed?.facilitator_name || vision.readOut.header.facilitator || '';
@@ -328,10 +377,11 @@ export async function matchRosterStep(env: Env, orgId: number, sessionId: number
     const kidMeta = new Map<number, Row>();
     if (rosterKidIds.length) {
       const ph = rosterKidIds.map(() => '?').join(',');
+      const privKidClause = includePrivate ? '' : ` AND ${notPrivateKidSql('k')}`;
       const metaRows = (await env.DB.prepare(
         `SELECT k.id, k.first_name, k.last_name, k.school, k.grade, k.program,
           (SELECT m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id AND m.org_id=x.org_id WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL LIMIT 1) mentor
-         FROM kids k WHERE k.org_id=? AND k.id IN (${ph})`,
+         FROM kids k WHERE k.org_id=? AND k.id IN (${ph})${privKidClause}`,
       ).bind(orgId, ...rosterKidIds).all()).results as Row[];
       for (const m of metaRows) kidMeta.set(m.id, m);
     }
@@ -388,7 +438,7 @@ export async function matchRosterStep(env: Env, orgId: number, sessionId: number
   const fallbackResolved = new Map<number, ReadRow>();
 
   if (remainingRows.length) {
-    const blocks = await candidatesFor(env, orgId, remainingRows, site, program);
+    const blocks = await candidatesFor(env, orgId, remainingRows, site, program, includePrivate);
     const questions = blocks.flatMap((b) => b.cands.map((c) => ({
       type: 'predicate' as const,
       name: `r${b.row.row_index}_k${c.k.id}`,
@@ -538,21 +588,38 @@ export async function saveReadStep(
 }
 
 /** Synchronous read entry point (reuses the exact 5 workflow steps). */
-export async function read(env: Env, orgId: number, origin: string, sessionId: number): Promise<ReadResponse> {
-  const v = await validatePhotoStep(env, orgId, sessionId);
+export async function read(
+  env: Env,
+  orgId: number,
+  origin: string,
+  sessionId: number,
+  includePrivate = false,
+): Promise<ReadResponse> {
+  const v = await validatePhotoStep(env, orgId, sessionId, includePrivate);
   if (v.cached_read) return v.cached_read;
   const vis = await visionReadStep(env, orgId, origin, sessionId);
-  const matched = await matchRosterStep(env, orgId, sessionId, vis);
+  const matched = await matchRosterStep(env, orgId, sessionId, vis, includePrivate);
+  if (!includePrivate && (await isProgramPrivate(env, orgId, matched.program_id, matched.header.program))) {
+    throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+  }
   const resp = await scorePreviewStep(env, orgId, matched);
   await saveReadStep(env, orgId, sessionId, resp, { programId: matched.program_id, siteId: matched.site_id });
   return resp;
 }
 
-export async function getSheetStatus(env: Env, orgId: number, sessionId: number): Promise<SheetStatusResponse> {
+export async function getSheetStatus(
+  env: Env,
+  orgId: number,
+  sessionId: number,
+  includePrivate = false,
+): Promise<SheetStatusResponse> {
   const s = await env.DB.prepare(
     `SELECT id, status, workflow_id, workflow_status, workflow_error, printed_sheet_id, read_json FROM sessions WHERE id=? AND org_id=?`,
   ).bind(sessionId, orgId).first<Row>();
   if (!s) throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+  if (!includePrivate && (await isSessionPrivate(env, orgId, sessionId))) {
+    throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+  }
   let readResp: ReadResponse | null = null;
   if (s.read_json) {
     try { readResp = JSON.parse(s.read_json) as ReadResponse; } catch { readResp = null; }
@@ -570,17 +637,30 @@ export async function getSheetStatus(env: Env, orgId: number, sessionId: number)
   };
 }
 
-export async function confirm(env: Env, orgId: number, sessionId: number, body: ConfirmRequest, staffName?: string): Promise<ConfirmResponse> {
+export async function confirm(
+  env: Env,
+  orgId: number,
+  sessionId: number,
+  body: ConfirmRequest,
+  staffName?: string,
+  includePrivate = false,
+): Promise<ConfirmResponse> {
   const t0 = Date.now();
   const org = await getOrg(env, orgId);
   const s = await env.DB.prepare('SELECT * FROM sessions WHERE id=? AND org_id=?').bind(sessionId, orgId).first<Row>();
   if (!s) throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+  if (!includePrivate && (await isSessionPrivate(env, orgId, sessionId))) {
+    throw new HttpError(404, 'no_session', 'That sheet does not exist.');
+  }
   if (s.status === 'confirmed') throw new HttpError(409, 'already_captured', `This sheet was already captured on ${md(s.captured_at || s.held_at)}.`);
   const readResp: ReadResponse | null = s.read_json ? JSON.parse(s.read_json) : null;
   const now = nowISO(env, org.time_zone);
   const actor = staffName?.trim() || (isDemo(env) ? env.STAFF_NAME : 'Staff');
   const h = body.header;
   if (!h?.program || !h.site || !h.held_at) throw new HttpError(400, 'header', 'Program, site and date are required.');
+  if (!includePrivate && (await isProgramPrivate(env, orgId, null, h.program))) {
+    throw new HttpError(403, 'owner_only', 'Only organization owners can confirm sheets for private programs.');
+  }
   let facId = h.facilitator_mentor_id ?? null;
   if (facId !== null) {
     const validMentor = await env.DB.prepare('SELECT id FROM mentors WHERE id=? AND org_id=?').bind(facId, orgId).first();
@@ -592,6 +672,7 @@ export async function confirm(env: Env, orgId: number, sessionId: number, body: 
   let present = 0, absent = 0, unclear = 0, aliases = 0, newKids = 0;
   const kidIds: number[] = [];
   const stmts: D1PreparedStatement[] = [];
+  const privKidClause = includePrivate ? '' : ` AND ${notPrivateKidSql('k')}`;
   for (const r of body.rows) {
     const rr = readResp?.rows.find((x) => x.row_index === r.row_index);
     const raw = rr?.raw_text ?? '';
@@ -611,7 +692,7 @@ export async function confirm(env: Env, orgId: number, sessionId: number, body: 
       await env.DB.prepare(`INSERT INTO activity (org_id, kind, text, bold, link, at) VALUES (?, 'signup', ?, ?, ?, ?)`).bind(orgId, `New kid from the sheet: ${first} ${last}. Family details to add.`, `${first} ${last}`, `/people/kids/${kidId}`, now).run();
     } else {
       if (kidId) {
-        const ownsKid = await env.DB.prepare('SELECT id FROM kids WHERE id=? AND org_id=?').bind(kidId, orgId).first();
+        const ownsKid = await env.DB.prepare(`SELECT k.id FROM kids k WHERE k.id=? AND k.org_id=?${privKidClause}`).bind(kidId, orgId).first();
         if (!ownsKid) throw new HttpError(404, 'no_kid', 'No such kid.');
       }
       if (rr?.best && rr.best.kid_id === kidId && rr.best.probability >= 0.85) method = 'auto';

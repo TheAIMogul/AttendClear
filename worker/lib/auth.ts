@@ -134,8 +134,8 @@ export async function resolveSession(
 
   let refreshedCookie: string | null = null;
   if (now - row.last_seen_at >= SESSION_SLIDE_SEC) {
-    await env.DB.prepare(`UPDATE sessions_auth SET expires_at = ?, last_seen_at = ? WHERE id = ?`)
-      .bind(now + SESSION_TTL_SEC, now, row.session_id)
+    await env.DB.prepare(`UPDATE sessions_auth SET expires_at = ?, last_seen_at = ? WHERE id = ? AND org_id = ?`)
+      .bind(now + SESSION_TTL_SEC, now, row.session_id, row.org_id)
       .run();
     refreshedCookie = sessionCookieHeader(req, raw, SESSION_TTL_SEC);
   }
@@ -423,30 +423,47 @@ export async function removeMember(env: Env, auth: AuthContext, targetUserId: nu
     throw new HttpError(403, 'forbidden', 'Only organization owners can remove team members.');
   }
   if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
-    throw new HttpError(404, 'no_member', 'That team member does not exist.');
+    throw new HttpError(404, 'not_found', 'Member not found.');
   }
-  const target = await env.DB.prepare(
-    `SELECT m.user_id, m.role, u.email
-     FROM memberships m JOIN users u ON u.id = m.user_id
-     WHERE m.org_id = ? AND m.user_id = ?`,
-  ).bind(auth.orgId, targetUserId).first<{ user_id: number; role: Role; email: string }>();
-  if (!target) {
-    throw new HttpError(404, 'no_member', 'That team member does not exist.');
-  }
-  if (target.role === 'owner') {
-    const owners = await env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM memberships WHERE org_id = ? AND role = 'owner'`,
-    ).bind(auth.orgId).first<{ n: number }>();
-    if ((owners?.n ?? 0) <= 1) {
-      throw new HttpError(400, 'last_owner', 'You cannot remove the last owner of an organization.');
+
+  // R2-4: Atomic conditional DELETE preventing a race that removes the last owner.
+  const del = await env.DB.prepare(
+    `DELETE FROM memberships
+     WHERE org_id = ? AND user_id = ?
+       AND (role <> 'owner' OR (SELECT COUNT(*) FROM memberships WHERE org_id = ? AND role = 'owner') > 1)`,
+  ).bind(auth.orgId, targetUserId, auth.orgId).run();
+
+  const changes = Number(del.meta?.changes ?? 0);
+  if (changes === 0) {
+    const stillMember = await env.DB.prepare(
+      `SELECT 1 FROM memberships WHERE org_id = ? AND user_id = ?`,
+    ).bind(auth.orgId, targetUserId).first();
+    if (stillMember) {
+      throw new HttpError(400, 'last_owner', 'You cannot remove the last owner of this organization.');
     }
+    throw new HttpError(404, 'not_found', 'Member not found.');
   }
+
+  // R2-3: Only after membership is deleted, revoke sessions, login tokens, and all pending invites for that email.
+  const userRow = await env.DB.prepare(`SELECT email FROM users WHERE id = ?`)
+    .bind(targetUserId).first<{ email: string }>();
   const now = nowSec();
-  await env.DB.batch([
-    env.DB.prepare(`DELETE FROM memberships WHERE org_id = ? AND user_id = ?`).bind(auth.orgId, targetUserId),
-    env.DB.prepare(`UPDATE sessions_auth SET revoked_at = ? WHERE org_id = ? AND user_id = ? AND revoked_at IS NULL`).bind(now, auth.orgId, targetUserId),
-    env.DB.prepare(`UPDATE login_tokens SET used_at = ? WHERE org_id = ? AND email = (SELECT email FROM users WHERE id = ?) AND used_at IS NULL`).bind(now, auth.orgId, targetUserId),
-  ]);
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare(
+      `UPDATE sessions_auth SET revoked_at = ? WHERE org_id = ? AND user_id = ? AND revoked_at IS NULL`,
+    ).bind(now, auth.orgId, targetUserId),
+  ];
+  if (userRow?.email) {
+    stmts.push(
+      env.DB.prepare(
+        `UPDATE login_tokens SET used_at = ? WHERE org_id = ? AND lower(email) = lower(?) AND used_at IS NULL`,
+      ).bind(now, auth.orgId, userRow.email),
+      env.DB.prepare(
+        `UPDATE invites SET revoked_at = ? WHERE org_id = ? AND lower(email) = lower(?) AND accepted_at IS NULL AND revoked_at IS NULL`,
+      ).bind(now, auth.orgId, userRow.email),
+    );
+  }
+  await env.DB.batch(stmts);
   return { ok: true };
 }
 
@@ -468,7 +485,7 @@ export async function acceptInvite(
   env: Env,
   req: Request,
   body: { token?: string; name?: string },
-): Promise<{ cookie: string; user: AuthUser; org: AuthOrg; role: InviteRole }> {
+): Promise<{ cookie: string; user: AuthUser; org: AuthOrg; role: Role }> {
   const token = String(body.token || '').trim();
   if (!token) throw new HttpError(400, 'missing_token', 'The invite link is missing a token.');
   const tokenHash = await hashToken(token);
@@ -495,16 +512,22 @@ export async function acceptInvite(
     user = { ...user, name: displayName };
   }
 
+  // R2-3: Never overwrite or elevate an existing member's role via a stale invite.
   await env.DB.prepare(
     `INSERT INTO memberships (user_id, org_id, role) VALUES (?, ?, ?)
-     ON CONFLICT(user_id, org_id) DO UPDATE SET role = excluded.role`,
+     ON CONFLICT(user_id, org_id) DO NOTHING`,
   ).bind(user.id, invite.org_id, invite.role).run();
+
+  const membership = await env.DB.prepare(
+    `SELECT role FROM memberships WHERE user_id = ? AND org_id = ?`,
+  ).bind(user.id, invite.org_id).first<{ role: Role }>();
+  if (!membership) throw new HttpError(403, 'no_membership', 'Could not verify organization membership.');
 
   const org = await env.DB.prepare(`SELECT id, slug, name FROM organizations WHERE id = ?`).bind(invite.org_id).first<AuthOrg>();
   if (!org) throw new HttpError(404, 'no_org', 'Organization not found.');
 
   const cookie = await createSession(env, req, user.id, org.id);
-  return { cookie, user, org, role: invite.role };
+  return { cookie, user, org, role: membership.role };
 }
 
 export async function pruneAuth(db: D1Database): Promise<void> {

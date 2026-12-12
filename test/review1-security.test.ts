@@ -222,8 +222,8 @@ describe('REVIEW 1 security fixes and hardening', () => {
   });
 
   /* -------------------- FIX 4 -------------------- */
-  it('FIX 4: hides private program ("Counseling" with is_private=1) kids and families across all routes, evidence, and exports', async () => {
-    const { orgId, owner } = await createOrgAndUsers('fix4-priv', 'Privacy Org');
+  it('FIX 4: hides private program ("Counseling" with is_private=1) kids and families from staff while allowing owners', async () => {
+    const { orgId, owner, staff } = await createOrgAndUsers('fix4-priv', 'Privacy Org');
 
     // Create private program named "Counseling" and public program "Mentoring"
     const pPriv = await baseEnv.DB.prepare(
@@ -299,12 +299,13 @@ describe('REVIEW 1 security fixes and hardening', () => {
        VALUES (?, ?, ?, 'Visible Kid', 'present', 1, 'staff', datetime('now'))`,
     ).bind(orgId, Number(pubSess.meta.last_row_id), pubKidId).run();
 
-    // Direct detail routes return 404
-    expect((await callProduct(`/api/kids/${privKidId}`, { cookie: owner.cookie })).status).toBe(404);
-    expect((await callProduct(`/api/families/${privFamId}`, { cookie: owner.cookie })).status).toBe(404);
+    // Direct detail routes return 404 for staff (and 200 for owner per Item 6)
+    expect((await callProduct(`/api/kids/${privKidId}`, { cookie: staff.cookie })).status).toBe(404);
+    expect((await callProduct(`/api/families/${privFamId}`, { cookie: staff.cookie })).status).toBe(404);
+    expect((await callProduct(`/api/report/evidence/${encodeURIComponent(`session:${privSessId}`)}`, { cookie: staff.cookie })).status).toBe(404);
 
-    // Every list, search, evidence, and export route leaks ZERO occurrences of Secret Child / Shadow / Hidden Parent
-    const routesToCheck = [
+    // Every staff-accessible list, search, and evidence route leaks ZERO occurrences of Secret Child / Shadow / Hidden Parent
+    const staffRoutesToCheck = [
       '/api/kids',
       '/api/kids?q=Secret',
       '/api/families',
@@ -313,36 +314,38 @@ describe('REVIEW 1 security fixes and hardening', () => {
       '/api/search?q=Hidden',
       '/api/calls',
       '/api/sessions/roster',
-      `/api/report/evidence/${encodeURIComponent(`session:${privSessId}`)}`,
       '/api/report/evidence/kids_served',
       '/api/report/evidence/attendance:all',
       '/api/report/evidence/attendance:program:Counseling',
-      '/api/export/tracker.csv',
-      '/api/export/audience.csv',
-      '/api/export/messages.csv',
-      '/api/calendar.ics',
     ];
-    for (const rPath of routesToCheck) {
-      const res = await callProduct(rPath, { cookie: owner.cookie });
-      expect(res.status, `${rPath} should return 200`).toBe(200);
+    for (const rPath of staffRoutesToCheck) {
+      const res = await callProduct(rPath, { cookie: staff.cookie });
+      expect(res.status, `${rPath} should return 200 for staff`).toBe(200);
       const text = await res.text();
-      expect(text, `${rPath} leaked Secret`).not.toContain('Secret');
-      expect(text, `${rPath} leaked Shadow`).not.toContain('Shadow');
-      expect(text, `${rPath} leaked Hidden Parent`).not.toContain('Hidden Parent');
+      expect(text, `${rPath} leaked Secret to staff`).not.toContain('Secret');
+      expect(text, `${rPath} leaked Shadow to staff`).not.toContain('Shadow');
+      expect(text, `${rPath} leaked Hidden Parent to staff`).not.toContain('Hidden Parent');
     }
 
-    // Session evidence specifically returns empty records and aggregate-only note
-    const sessEvRes = await callProduct(`/api/report/evidence/${encodeURIComponent(`session:${privSessId}`)}`, { cookie: owner.cookie });
-    const sessEv = (await sessEvRes.json()) as EvidenceResponse;
-    expect(sessEv.records).toEqual([]);
-    expect(sessEv.sessions).toEqual([]);
-    expect(sessEv.formula).toContain('Private program');
+    // Exports are 403 for staff
+    for (const expPath of ['/api/export/tracker.csv', '/api/export/audience.csv', '/api/export/messages.csv', '/api/export/hours.csv', '/api/calendar.ics']) {
+      expect((await callProduct(expPath, { cookie: staff.cookie })).status).toBe(403);
+    }
 
-    // Report marks Counseling as locked: true
-    const repRes = await callProduct('/api/report', { cookie: owner.cookie });
-    const rep = (await repRes.json()) as ReportResponse;
-    const counselingRow = rep.by.program.find((p) => p.label.toLowerCase() === 'counseling');
-    expect(counselingRow?.locked).toBe(true);
+    // Report marks Counseling as locked: true for staff, unlocked for owner
+    const staffRep = (await (await callProduct('/api/report', { cookie: staff.cookie })).json()) as ReportResponse;
+    expect(staffRep.by.program.find((p) => p.label.toLowerCase() === 'counseling')?.locked).toBe(true);
+
+    const ownerRep = (await (await callProduct('/api/report', { cookie: owner.cookie })).json()) as ReportResponse;
+    expect(ownerRep.by.program.find((p) => p.label.toLowerCase() === 'counseling')?.locked).toBe(false);
+
+    // Owner CAN view private kid, family, and session evidence
+    expect((await callProduct(`/api/kids/${privKidId}`, { cookie: owner.cookie })).status).toBe(200);
+    expect((await callProduct(`/api/families/${privFamId}`, { cookie: owner.cookie })).status).toBe(200);
+    const ownerEvRes = await callProduct(`/api/report/evidence/${encodeURIComponent(`session:${privSessId}`)}`, { cookie: owner.cookie });
+    expect(ownerEvRes.status).toBe(200);
+    const ownerEv = (await ownerEvRes.json()) as EvidenceResponse;
+    expect(ownerEv.records.some((r) => r.kid_name === 'Secret Child')).toBe(true);
   });
 
   /* -------------------- FIX 5 -------------------- */
@@ -503,6 +506,8 @@ describe('REVIEW 1 security fixes and hardening', () => {
       expect(res.headers.get('x-content-type-options')).toBe('nosniff');
       expect(res.headers.get('x-frame-options')).toBe('DENY');
       expect(res.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+      expect(res.headers.get('strict-transport-security')).toBe('max-age=31536000; includeSubDomains');
+      expect(res.headers.get('permissions-policy')).toBe('camera=(self), microphone=(), geolocation=(), payment=()');
     }
 
     // #2: Turnstile fails closed in product mode when TURNSTILE_SECRET is unset
@@ -560,7 +565,7 @@ describe('REVIEW 1 security fixes and hardening', () => {
       method: 'POST',
       cookie: staff.cookie,
       body: { key: bk.key },
-      envOverride: { ALLOW_RESTORE: 'true' },
+      envOverride: { ALLOW_RESTORE: 'true', ENV_NAME: 'staging' },
     });
     expect(staffRestore.status).toBe(403);
 
@@ -569,7 +574,7 @@ describe('REVIEW 1 security fixes and hardening', () => {
       method: 'POST',
       cookie: owner.cookie,
       body: { payload: { version: 1, sha256: 'deadbeef', tables: { programs: [], sites: [], families: [], kids: [], kid_status_history: [], mentors: [], matches: [], printed_sheets: [], sessions: [], attendance: [], aliases: [], signups: [], hours: [], followups: [], contacts: [], messages: [], message_events: [], report_snapshots: [], integrations: [], activity: [] } } },
-      envOverride: { ALLOW_RESTORE: 'true' },
+      envOverride: { ALLOW_RESTORE: 'true', ENV_NAME: 'staging' },
     });
     expect(badChecksum.status).toBe(400);
 
@@ -578,14 +583,14 @@ describe('REVIEW 1 security fixes and hardening', () => {
       method: 'POST',
       cookie: owner.cookie,
       body: { key: bk.key },
-      envOverride: { ALLOW_RESTORE: 'true' },
+      envOverride: { ALLOW_RESTORE: 'true', ENV_NAME: 'staging' },
     });
     expect(okRestore.status).toBe(200);
     expect(((await okRestore.json()) as { ok: boolean }).ok).toBe(true);
   });
 
-  /* -------------------- HARDENING #6 -------------------- */
-  it('Hardening #6: every worker INSERT into a tenant table explicitly specifies org_id', () => {
+  /* -------------------- HARDENING #6 (Extended in REVIEW 2) -------------------- */
+  it('Hardening #6: every worker INSERT, REPLACE, UPDATE, and DELETE on a tenant table scopes org_id explicitly', () => {
     const TENANT_TABLES = new Set([
       'programs', 'sites', 'families', 'kids', 'kid_status_history', 'mentors', 'matches',
       'printed_sheets', 'sessions', 'attendance', 'aliases', 'signups', 'hours',
@@ -598,29 +603,146 @@ describe('REVIEW 1 security fixes and hardening', () => {
     ]);
 
     const files = import.meta.glob('../worker/**/*.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-    const insertRe = /INSERT\s+(?:OR\s+\w+\s+)?INTO\s+([a-z_][a-z0-9_]*)\s*\(([^)]+)\)/gi;
 
-    let checked = 0;
+    // Extract SQL string/template literals passed to .prepare(...) cleanly (handling nested `${...}` templates).
+    function extractPreparedSql(src: string): string[] {
+      const out: string[] = [];
+      const callRe = /\.prepare\(\s*/g;
+      for (const m of src.matchAll(callRe)) {
+        const start = (m.index ?? 0) + m[0].length;
+        const quote = src[start];
+        if (quote !== '`' && quote !== "'" && quote !== '"') continue;
+        let i = start + 1;
+        let depth = 0;
+        let sql = '';
+        while (i < src.length) {
+          const ch = src[i];
+          if (ch === '\\' && i + 1 < src.length) {
+            sql += ch + src[i + 1];
+            i += 2;
+            continue;
+          }
+          if (quote === '`') {
+            if (ch === '$' && src[i + 1] === '{') {
+              depth++;
+              sql += '${';
+              i += 2;
+              continue;
+            }
+            if (depth > 0) {
+              if (ch === '{') depth++;
+              else if (ch === '}') depth--;
+              sql += ch;
+              i++;
+              continue;
+            }
+          }
+          if (ch === quote) break;
+          sql += ch;
+          i++;
+        }
+        out.push(sql.trim());
+      }
+      return out;
+    }
+
+    const insertOrReplaceRe = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO)\s+([a-z_][a-z0-9_]*)\b([\s\S]*)/i;
+    const updateRe = /^\s*UPDATE\s+([a-z_][a-z0-9_]*)\s+SET\s+([\s\S]*)/i;
+    const deleteRe = /^\s*DELETE\s+FROM\s+([a-z_][a-z0-9_]*)\b([\s\S]*)/i;
+
+    let checkedInserts = 0;
+    let checkedUpdates = 0;
+    let checkedDeletes = 0;
     const violations: string[] = [];
 
     for (const [path, src] of Object.entries(files)) {
       if (path.includes('/seed/')) continue;
-      for (const m of src.matchAll(insertRe)) {
-        const table = m[1].toLowerCase();
-        const cols = m[2].split(',').map((c) => c.trim().toLowerCase());
-        checked++;
-        if (GLOBAL_TABLES.has(table)) continue;
-        if (!TENANT_TABLES.has(table)) {
-          violations.push(`${path}: unclassified table "${table}" in INSERT`);
+      for (const sql of extractPreparedSql(src)) {
+
+        // 1) INSERT [OR ...] INTO / REPLACE INTO
+        const ins = sql.match(insertOrReplaceRe);
+        if (ins) {
+          const table = ins[1].toLowerCase();
+          const rest = ins[2];
+          checkedInserts++;
+          if (GLOBAL_TABLES.has(table)) continue;
+          if (!TENANT_TABLES.has(table)) {
+            violations.push(`${path}: unclassified table "${table}" in INSERT/REPLACE`);
+            continue;
+          }
+          // Columnless INSERT INTO <table> VALUES(...) or REPLACE INTO <table> VALUES(...) is forbidden on tenant tables!
+          const colListMatch = rest.match(/^\s*\(([^)]+)\)/);
+          if (!colListMatch) {
+            violations.push(`${path}: columnless INSERT/REPLACE INTO ${table} is forbidden`);
+            continue;
+          }
+          const cols = colListMatch[1].split(',').map((c) => c.trim().toLowerCase());
+          if (!cols.includes('org_id')) {
+            violations.push(`${path}: INSERT/REPLACE INTO ${table} missing org_id column (${cols.join(', ')})`);
+          }
           continue;
         }
-        if (!cols.includes('org_id')) {
-          violations.push(`${path}: INSERT INTO ${table} missing org_id column (${cols.join(', ')})`);
+
+        // 2) UPDATE <table> SET ... WHERE ...
+        const upd = sql.match(updateRe);
+        if (upd) {
+          const table = upd[1].toLowerCase();
+          const rest = upd[2];
+          checkedUpdates++;
+          if (GLOBAL_TABLES.has(table)) continue;
+          if (!TENANT_TABLES.has(table)) {
+            violations.push(`${path}: unclassified table "${table}" in UPDATE`);
+            continue;
+          }
+          const whereIdx = rest.search(/\bWHERE\b/i);
+          if (whereIdx < 0) {
+            violations.push(`${path}: UPDATE ${table} missing WHERE clause`);
+            continue;
+          }
+          const whereClause = rest.slice(whereIdx);
+          // Explicitly documented public token-hash updates (logout & acceptInvite before org context is known)
+          const isTokenHashAuthUpdate =
+            path.endsWith('/lib/auth.ts')
+            && (table === 'sessions_auth' || table === 'invites')
+            && /\btoken_hash\s*=/.test(whereClause);
+          if (!isTokenHashAuthUpdate && !/\borg_id\b/i.test(whereClause)) {
+            violations.push(`${path}: UPDATE ${table} WHERE clause missing org_id (${whereClause.slice(0, 80)})`);
+          }
+          continue;
+        }
+
+        // 3) DELETE FROM <table> ...
+        const del = sql.match(deleteRe);
+        if (del) {
+          const table = del[1].toLowerCase();
+          const rest = del[2];
+          checkedDeletes++;
+          if (GLOBAL_TABLES.has(table)) continue;
+          if (!TENANT_TABLES.has(table)) {
+            violations.push(`${path}: unclassified table "${table}" in DELETE`);
+            continue;
+          }
+          const whereIdx = rest.search(/\bWHERE\b/i);
+          if (whereIdx < 0) {
+            violations.push(`${path}: DELETE FROM ${table} missing WHERE clause`);
+            continue;
+          }
+          const whereClause = rest.slice(whereIdx);
+          // Explicitly documented global daily cron sweep of expired/revoked sessions_auth in pruneAuth
+          const isGlobalSessionPrune =
+            path.endsWith('/lib/auth.ts')
+            && table === 'sessions_auth'
+            && /\bexpires_at\s*</.test(whereClause);
+          if (!isGlobalSessionPrune && !/\borg_id\b/i.test(whereClause)) {
+            violations.push(`${path}: DELETE FROM ${table} WHERE clause missing org_id (${whereClause.slice(0, 80)})`);
+          }
         }
       }
     }
 
-    expect(checked).toBeGreaterThan(20);
+    expect(checkedInserts).toBeGreaterThan(20);
+    expect(checkedUpdates).toBeGreaterThan(20);
+    expect(checkedDeletes).toBeGreaterThan(5);
     expect(violations).toEqual([]);
   });
 });

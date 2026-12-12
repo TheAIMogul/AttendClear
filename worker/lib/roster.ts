@@ -3,6 +3,7 @@ import type { CreateKidRequest, CreateKidResponse, EditResponse, Lang } from '..
 import { SUPPORTED_LANGUAGE_CODES } from '../../shared/languages';
 import { liveSummary } from './edits';
 import { ensureProgram, ensureSite, getOrg } from './org';
+import { isFamilyPrivateOnly, isProgramPrivate } from './privacy';
 import { type Env, HttpError, isDemo, normalize, nowISO, todayISO } from './util';
 
 export async function createKid(
@@ -10,6 +11,7 @@ export async function createKid(
   orgId: number,
   body: CreateKidRequest,
   staffName?: string,
+  includePrivate = false,
 ): Promise<CreateKidResponse> {
   const first = String(body.first_name || '').trim().slice(0, 80);
   const last = String(body.last_name || '').trim().slice(0, 80);
@@ -21,6 +23,38 @@ export async function createKid(
   const now = nowISO(env, org.time_zone);
   const today = todayISO(env, org.time_zone);
 
+  // Resolve program FIRST before creating any family record, so private-program denials leave no orphan rows
+  let programId: number | null = null;
+  let programName: string;
+  if (body.program_id !== undefined && body.program_id !== null) {
+    const p = await env.DB.prepare(`SELECT id, name FROM programs WHERE id = ? AND org_id = ?`).bind(Number(body.program_id), orgId).first<{ id: number; name: string }>();
+    if (!p) throw new HttpError(404, 'no_program', 'That program does not exist.');
+    if (!includePrivate && (await isProgramPrivate(env, orgId, p.id, p.name))) {
+      throw new HttpError(403, 'owner_only', 'Only organization owners can add a child to a private program.');
+    }
+    programId = p.id;
+    programName = p.name;
+  } else if (body.program?.trim()) {
+    if (!includePrivate && (await isProgramPrivate(env, orgId, null, body.program))) {
+      throw new HttpError(403, 'owner_only', 'Only organization owners can add a child to a private program.');
+    }
+    const p = await ensureProgram(env, orgId, body.program);
+    programId = p.id;
+    programName = p.name;
+  } else {
+    const firstProg = await env.DB.prepare(
+      `SELECT id, name FROM programs WHERE org_id = ? AND archived_at IS NULL${includePrivate ? '' : ' AND is_private = 0'} ORDER BY id ASC LIMIT 1`,
+    ).bind(orgId).first<{ id: number; name: string }>();
+    if (firstProg) {
+      programId = firstProg.id;
+      programName = firstProg.name;
+    } else {
+      const p = await ensureProgram(env, orgId, 'General');
+      programId = p.id;
+      programName = p.name;
+    }
+  }
+
   // Resolve family (either existing in org or create a new family)
   let familyId: number;
   let familyName: string;
@@ -29,6 +63,9 @@ export async function createKid(
       `SELECT id, household_name FROM families WHERE id = ? AND org_id = ?`,
     ).bind(Number(body.family_id), orgId).first<{ id: number; household_name: string }>();
     if (!fam) throw new HttpError(404, 'no_family', 'That family does not exist.');
+    if (!includePrivate && (await isFamilyPrivateOnly(env, orgId, fam.id))) {
+      throw new HttpError(404, 'no_family', 'That family does not exist.');
+    }
     familyId = fam.id;
     familyName = fam.household_name;
   } else {
@@ -53,30 +90,6 @@ export async function createKid(
       `INSERT OR IGNORE INTO aliases (org_id, entity, entity_id, raw_text, normalized, source, probability, first_seen_at)
        VALUES (?, 'family', ?, ?, ?, 'record', 1, ?)`,
     ).bind(orgId, familyId, guardian, normalize(guardian), now).run();
-  }
-
-  // Resolve program
-  let programId: number | null = null;
-  let programName: string;
-  if (body.program_id !== undefined && body.program_id !== null) {
-    const p = await env.DB.prepare(`SELECT id, name FROM programs WHERE id = ? AND org_id = ?`).bind(Number(body.program_id), orgId).first<{ id: number; name: string }>();
-    if (!p) throw new HttpError(404, 'no_program', 'That program does not exist.');
-    programId = p.id;
-    programName = p.name;
-  } else if (body.program?.trim()) {
-    const p = await ensureProgram(env, orgId, body.program);
-    programId = p.id;
-    programName = p.name;
-  } else {
-    const firstProg = await env.DB.prepare(`SELECT id, name FROM programs WHERE org_id = ? AND archived_at IS NULL ORDER BY id ASC LIMIT 1`).bind(orgId).first<{ id: number; name: string }>();
-    if (firstProg) {
-      programId = firstProg.id;
-      programName = firstProg.name;
-    } else {
-      const p = await ensureProgram(env, orgId, 'General');
-      programId = p.id;
-      programName = p.name;
-    }
   }
 
   // Resolve site
@@ -124,13 +137,17 @@ export async function exitKid(
   kidId: number,
   note?: string,
   staffName?: string,
+  includePrivate = false,
 ): Promise<EditResponse> {
   const t0 = Date.now();
   const org = await getOrg(env, orgId);
   const kid = await env.DB.prepare(`SELECT * FROM kids WHERE id = ? AND org_id = ?`).bind(kidId, orgId).first<Record<string, any>>();
   if (!kid) throw new HttpError(404, 'no_kid', 'No such kid.');
+  if (!includePrivate && (await isProgramPrivate(env, orgId, kid.program_id, kid.program))) {
+    throw new HttpError(404, 'no_kid', 'No such kid.');
+  }
 
-  const before = await liveSummary(env, orgId);
+  const before = await liveSummary(env, orgId, includePrivate);
   const now = nowISO(env, org.time_zone);
   const today = todayISO(env, org.time_zone);
   const actor = staffName?.trim() || (isDemo(env) ? env.STAFF_NAME : 'Staff');
@@ -150,7 +167,7 @@ export async function exitKid(
     ).bind(orgId, `${actor} marked ${kid.first_name} ${kid.last_name} as exited (history kept)`, `${kid.first_name} ${kid.last_name}`, `/people/kids/${kidId}`, now),
   ]);
 
-  const after = await liveSummary(env, orgId);
+  const after = await liveSummary(env, orgId, includePrivate);
   const changes: EditResponse['changes'] = [
     { kind: 'kid', label: `${kid.first_name} ${kid.last_name} status`, from: kid.status, to: 'exited', href: `/people/kids/${kidId}` },
   ];

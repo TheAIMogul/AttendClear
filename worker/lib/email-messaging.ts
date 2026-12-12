@@ -3,6 +3,7 @@
 import PostalMime from 'postal-mime';
 import type { FamilyDetail, Lang } from '../../shared/types';
 import { getOrg } from './org';
+import { isFamilyPrivateOnly } from './privacy';
 import { type Env, HttpError, isDemo, nowISO } from './util';
 import { familyDetail } from './views';
 
@@ -358,9 +359,13 @@ export async function recordConsent(
   familyId: number,
   body: { consent?: boolean; method?: string },
   staffName?: string,
+  includePrivate = false,
 ): Promise<FamilyDetail> {
   const fam = await env.DB.prepare(`SELECT id FROM families WHERE id=? AND org_id=?`).bind(familyId, orgId).first();
   if (!fam) throw new HttpError(404, 'no_family', 'No such family.');
+  if (!includePrivate && (await isFamilyPrivateOnly(env, orgId, familyId))) {
+    throw new HttpError(404, 'no_family', 'No such family.');
+  }
   const org = await getOrg(env, orgId);
   const now = nowISO(env, org.time_zone);
   const actor = staffName?.trim() || (isDemo(env) ? env.STAFF_NAME : 'Staff');
@@ -375,10 +380,17 @@ export async function recordConsent(
       `UPDATE families SET email_consent_at = ?, email_consent_method = ?, email_consent_by = ?, email_unsubscribed_at = NULL WHERE id = ? AND org_id = ?`,
     ).bind(now, method, actor, familyId, orgId).run();
   }
-  return (await familyDetail(env, orgId, familyId))!;
+  return (await familyDetail(env, orgId, familyId, includePrivate))!;
 }
 
-/** Extracts a bare, lowercased email address from either "Name <addr@domain>" or "addr@domain". */
+/**
+ * Extracts a bare, lowercased email address from either "Name <addr@domain>" or "addr@domain".
+ *
+ * SECURITY: Because this matches the first `<...>` token, callers MUST ONLY pass the trusted
+ * SMTP envelope sender (`message.from` from Cloudflare Email Routing) or our own stored family
+ * email — NEVER the attacker-controlled parsed RFC-5322 `From:` header (`parsed.from`), which
+ * could contain a spoofed address in a display name or header.
+ */
 export function extractEmailAddress(raw: string): string {
   const s = String(raw || '').trim();
   if (!s) return '';
@@ -447,7 +459,8 @@ export async function handleInboundEmail(message: ForwardableEmailMessage, env: 
   const textRaw = parsed.text || (parsed.html ? parsed.html.replace(/<[^>]+>/g, ' ') : '');
   const cleanBody = stripQuotedReply(textRaw).slice(0, 4000) || '(Empty reply)';
 
-  // 3) Verify sender matches the family's email address on file
+  // 3) Verify sender matches the family's email address on file.
+  // SECURITY: Always pass the trusted SMTP envelope sender (message.from), NEVER parsed.from.
   const famRow = await env.DB.prepare(
     `SELECT email, primary_contact_name FROM families WHERE id = ? AND org_id = ?`,
   ).bind(route.family_id, route.org_id).first<{ email: string | null; primary_contact_name: string | null }>();
