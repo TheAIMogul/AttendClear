@@ -3,6 +3,7 @@
 // Nothing leaves this system: no real phone receives these messages.
 import type { Lang } from '../../shared/types';
 import { respond } from './ai';
+import { enqueueFollowupEmail } from './email-messaging';
 import { getOrg } from './org';
 import { type Env, HttpError, addDays, isDemo, nowISO, todayISO, LANG_NAME } from './util';
 
@@ -17,7 +18,22 @@ async function event(env: Env, orgId: number, timeZone: string, messageId: numbe
   ]);
 }
 
-export async function send(env: Env, orgId: number, ctx: { waitUntil(p: Promise<unknown>): void }, followupId: number, channel: 'whatsapp' | 'sms') {
+export async function send(
+  env: Env,
+  orgId: number,
+  ctx: { waitUntil(p: Promise<unknown>): void },
+  followupId: number,
+  channel: 'whatsapp' | 'sms' | 'email',
+  origin = 'https://attendclear.com',
+) {
+  if (!isDemo(env)) {
+    const owned = await env.DB.prepare(`SELECT id FROM followups WHERE id=? AND org_id=?`).bind(followupId, orgId).first();
+    if (!owned) throw new HttpError(404, 'no_followup', 'That follow-up does not exist.');
+    if (channel !== 'email') {
+      throw new HttpError(400, 'channel_coming_soon', 'Text messages are coming soon. Send an email or call the family.');
+    }
+    return enqueueFollowupEmail(env, orgId, followupId, origin);
+  }
   const org = await getOrg(env, orgId);
   const fu = await env.DB.prepare(
     `SELECT fu.*, f.phone, f.primary_contact_name, f.language AS flang, k.first_name
@@ -34,7 +50,7 @@ export async function send(env: Env, orgId: number, ctx: { waitUntil(p: Promise<
   const r = await env.DB.prepare(
     `INSERT INTO messages (org_id, followup_id, family_id, channel, direction, to_number, body, provider, provider_message_id, status, created_at, updated_at)
      VALUES (?,?,?,?, 'out', ?,?,?,?, 'queued', ?, ?)`,
-  ).bind(orgId, followupId, fu.family_id, channel, fu.phone, fu.draft_text, channel === 'whatsapp' ? 'whatsapp_sandbox' : 'sms_sandbox', channel === 'whatsapp' ? wamid : `SM${wamid.slice(10, 42)}`, now, now).run();
+  ).bind(orgId, followupId, fu.family_id, channel === 'email' ? 'whatsapp' : channel, fu.phone, fu.draft_text, channel === 'sms' ? 'sms_sandbox' : 'whatsapp_sandbox', channel === 'sms' ? `SM${wamid.slice(10, 42)}` : wamid, now, now).run();
   const mid = Number(r.meta.last_row_id);
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO message_events (org_id, message_id, status, payload, at) VALUES (?,?, 'queued', '{}', ?)`).bind(orgId, mid, now),

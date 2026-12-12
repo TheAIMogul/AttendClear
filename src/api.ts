@@ -78,12 +78,14 @@ export const api = {
 
   calls: (status: string) => get<CallsResponse>(`/api/calls${qs({ status })}`),
   followup: (id: number) => get<FollowupItem>(`/api/followups/${id}`),
-  send: (id: number, channel: 'whatsapp' | 'sms') => post<FollowupItem>(`/api/followups/${id}/send`, { channel }),
+  send: (id: number, channel: 'whatsapp' | 'sms' | 'email') => post<FollowupItem>(`/api/followups/${id}/send`, { channel }),
   called: (id: number, note?: string) => post<FollowupItem>(`/api/followups/${id}/called`, note ? { note } : {}),
   notNeeded: (id: number) => post<FollowupItem>(`/api/followups/${id}/not-needed`),
   regenerate: (id: number, language?: Lang) => post<FollowupItem>(`/api/followups/${id}/regenerate`, language ? { language } : {}),
   replied: (id: number, body?: string) => post<FollowupItem>(`/api/followups/${id}/replied`, body ? { body } : {}),
   editDraft: (id: number, draft_text: string) => req<FollowupItem>('PATCH', `/api/followups/${id}`, { draft_text }),
+  recordFamilyConsent: (familyId: number, body: { consent: boolean; method?: string }) =>
+    post<FamilyDetail>(`/api/families/${familyId}/consent`, body),
 
   kids: (p: { q?: string; program?: string; site?: string; flag?: string }) => get<KidListItem[]>(`/api/kids${qs(p)}`),
   kid: (id: number) => get<KidDetail>(`/api/kids/${id}`),

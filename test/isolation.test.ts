@@ -202,6 +202,7 @@ describe('multi-tenant isolation wall (Org A vs Org B)', () => {
       { name: 'POST kid exit', method: 'POST', path: `/api/kids/${bKidId}/exit`, body: { note: 'hijack' } },
       { name: 'GET family', method: 'GET', path: `/api/families/${bFamilyId}` },
       { name: 'PATCH family', method: 'PATCH', path: `/api/families/${bFamilyId}`, body: { phone: '555-0000' } },
+      { name: 'POST family consent', method: 'POST', path: `/api/families/${bFamilyId}/consent`, body: { consent: true } },
       { name: 'GET mentor', method: 'GET', path: `/api/mentors/${bMentorId}` },
       { name: 'GET followup', method: 'GET', path: `/api/followups/${bFollowupId}` },
       { name: 'PATCH followup', method: 'PATCH', path: `/api/followups/${bFollowupId}`, body: { draft_text: 'hijack' } },

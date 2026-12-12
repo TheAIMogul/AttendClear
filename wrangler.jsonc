@@ -7,7 +7,7 @@
 	"assets": {
 		"binding": "ASSETS",
 		"not_found_handling": "single-page-application",
-		"run_worker_first": ["/api/*", "/hooks/*"]
+		"run_worker_first": ["/api/*", "/hooks/*", "/unsubscribe/*"]
 	},
 	"workers_dev": true,
 	"observability": {
@@ -28,9 +28,25 @@
 	"workflows": [
 		{ "binding": "SHEET_READ_WORKFLOW", "name": "attendclear-sheet-read", "class_name": "SheetReadWorkflow" }
 	],
+	"queues": {
+		"producers": [
+			{ "binding": "OUTBOUND_QUEUE", "queue": "attendclear-outbound-staging" }
+		],
+		"consumers": [
+			{
+				"queue": "attendclear-outbound-staging",
+				"max_batch_size": 10,
+				"max_batch_timeout": 5,
+				"max_retries": 3,
+				"retry_delay": 60,
+				"dead_letter_queue": "attendclear-outbound-staging-dlq"
+			}
+		]
+	},
 	"vars": {
 		"APP_MODE": "demo",
 		"EMAIL_FROM": "hello@attendclear.com",
+		"EMAIL_REPLY_DOMAIN": "reply.attendclear.com",
 		"DEMO_TODAY": "2026-09-23",
 		"DEMO_NOW": "2026-09-23T16:41:00-04:00",
 		"ORG_NAME": "Tidepath Family Alliance",
@@ -98,9 +114,25 @@
 			"workflows": [
 				{ "binding": "SHEET_READ_WORKFLOW", "name": "attendclear-sheet-read-staging", "class_name": "SheetReadWorkflow" }
 			],
+			"queues": {
+				"producers": [
+					{ "binding": "OUTBOUND_QUEUE", "queue": "attendclear-outbound-staging" }
+				],
+				"consumers": [
+					{
+						"queue": "attendclear-outbound-staging",
+						"max_batch_size": 10,
+						"max_batch_timeout": 5,
+						"max_retries": 3,
+						"retry_delay": 60,
+						"dead_letter_queue": "attendclear-outbound-staging-dlq"
+					}
+				]
+			},
 			"vars": {
 				"APP_MODE": "product",
 				"EMAIL_FROM": "hello@attendclear.com",
+				"EMAIL_REPLY_DOMAIN": "reply.attendclear.com",
 				"DEMO_TODAY": "2026-09-23",
 				"DEMO_NOW": "2026-09-23T16:41:00-04:00",
 				"ORG_NAME": "AttendClear",
@@ -135,9 +167,25 @@
 			"workflows": [
 				{ "binding": "SHEET_READ_WORKFLOW", "name": "attendclear-sheet-read-prod", "class_name": "SheetReadWorkflow" }
 			],
+			"queues": {
+				"producers": [
+					{ "binding": "OUTBOUND_QUEUE", "queue": "attendclear-outbound-prod" }
+				],
+				"consumers": [
+					{
+						"queue": "attendclear-outbound-prod",
+						"max_batch_size": 10,
+						"max_batch_timeout": 5,
+						"max_retries": 3,
+						"retry_delay": 60,
+						"dead_letter_queue": "attendclear-outbound-prod-dlq"
+					}
+				]
+			},
 			"vars": {
 				"APP_MODE": "product",
 				"EMAIL_FROM": "hello@attendclear.com",
+				"EMAIL_REPLY_DOMAIN": "reply.attendclear.com",
 				"DEMO_TODAY": "2026-09-23",
 				"DEMO_NOW": "2026-09-23T16:41:00-04:00",
 				"ORG_NAME": "AttendClear",

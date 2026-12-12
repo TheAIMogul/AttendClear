@@ -19,9 +19,10 @@ export interface Fact {
   source: string;       // "3 sheets", "since Jul 15", "sign-up form"
 }
 
-export interface MessageEvent { status: 'queued' | 'sent' | 'delivered' | 'read' | 'failed' | 'received'; at: string }
+export interface MessageEvent { status: 'queued' | 'sent' | 'delivered' | 'read' | 'failed' | 'received' | 'bounced' | 'suppressed'; at: string }
 export interface ChannelMessage {
-  id: number; direction: 'out' | 'in'; channel: 'whatsapp' | 'sms'; body: string;
+  id: number; direction: 'out' | 'in'; channel: 'whatsapp' | 'sms' | 'email'; body: string;
+  to_email?: string | null; subject?: string | null; error_code?: string | null; error_message?: string | null;
   provider: string; provider_message_id: string | null; status: string; created_at: string; events: MessageEvent[];
 }
 
@@ -29,6 +30,7 @@ export interface FollowupItem {
   id: number;
   kid_id: number; kid_name: string; kid_initials: string; kid_grade: string; kid_school: string;
   family_id: number; household_name: string; guardian_name: string; guardian_relationship: string; guardian_phone: string;
+  guardian_email: string | null; email_unsubscribed: boolean; email_consent_at: string | null;
   language: Lang;
   severity: Severity; severity_score: number; severity_confidence: number; needs_staff_review: boolean;
   reason: string;                       // plain words: "3 missed in a row · last here Sep 2"
@@ -167,6 +169,7 @@ export interface FamilyListItem {
 }
 export interface FamilyDetail {
   id: number; household_name: string; guardian_name: string; relationship: string; phone: string; email: string | null;
+  email_consent_at: string | null; email_consent_method: string | null; email_consent_by: string | null; email_unsubscribed_at: string | null;
   language: Lang; neighborhood: string; address: string;
   kids: { id: number; name: string; grade: string; school: string; program: Program; site: string; status: string }[];
   sources: { kind: 'form' | 'sheet' | 'text'; label: string; date: string; raw_text: string; probability: number | null; first: boolean; photo_url: string | null; bbox: BBox | null }[];

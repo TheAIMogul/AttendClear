@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { SUPPORTED_LANGUAGES } from '../../shared/languages'
 import type { FamilyDetail as FD, Lang, OrgSettingsResponse, Ripple } from '../../shared/types'
-import { api } from '../api'
+import { api, errMsg } from '../api'
+import { useApp } from '../components/AppContext'
 import { Lightbox } from '../components/Photo'
 import { InlineEdit, useFlash, useRipple } from '../components/Ripple'
 import { Avatar, ErrorState, Icon, Seg, ShimmerCard, useApi, type IconName } from '../components/ui'
@@ -22,11 +23,21 @@ function Flow({ n }: { n: number }) {
   )
 }
 
+function contactTitle(kind: string): string {
+  if (kind === 'call') return 'Called the family'
+  if (kind === 'reply' || kind === 'email_reply') return 'Family replied'
+  if (kind === 'email') return 'Email sent'
+  return 'Note'
+}
+
 export default function FamilyDetail() {
   const { id } = useParams()
   const f = useApi(() => api.family(Number(id)), [id])
+  const { toast } = useApp()
   const [orgSettings, setOrgSettings] = useState<OrgSettingsResponse | null>(null)
   const [open, setOpen] = useState<number | null>(null)
+  const [consentBusy, setConsentBusy] = useState(false)
+  const [consentErr, setConsentErr] = useState<string | null>(null)
   const { run } = useRipple()
   const { flash, cls } = useFlash()
 
@@ -65,6 +76,24 @@ export default function FamilyDetail() {
       : []
     save({ language: l }, { language: l }, ['lang'], extra)
   }
+
+  const updateConsent = async (consent: boolean) => {
+    setConsentBusy(true)
+    setConsentErr(null)
+    try {
+      const updated = await api.recordFamilyConsent(d.id, { consent, method: 'staff_recorded' })
+      f.setData(updated)
+      flash(['consent'])
+      toast(consent ? 'Email consent recorded.' : 'Family opted out of emails.')
+    } catch (e) {
+      setConsentErr(errMsg(e))
+    } finally {
+      setConsentBusy(false)
+    }
+  }
+
+  const hasEmail = Boolean(d.email && d.email.trim())
+  const isUnsubscribed = Boolean(d.email_unsubscribed_at)
 
   return (
     <>
@@ -118,14 +147,14 @@ export default function FamilyDetail() {
           </section>
         ))}
         <section className={`card ${d.school_changes.length ? 's5' : 's7'}`}>
-          <div className="title">Follow-ups</div>
+          <div className="title">Follow-ups and replies</div>
           <div className="events">
             {d.followups.length === 0 && d.contacts.length === 0 && <div className="sub">No follow-ups for this family.</div>}
             {d.followups.map((x) => (
               <Link key={`f${x.id}`} to={`/calls/${x.id}`} className="ev"><span className={`d ${FU_DOT[x.severity] ?? ''}`} /><div className="t">{firstName(x.kid_name)} · {SEV[x.severity]}<span>{x.summary}</span></div><span className="w">{fmtDay(x.date)}</span></Link>
             ))}
             {d.contacts.map((c, i) => (
-              <div key={`c${i}`} className="ev"><span className="d g" /><div className="t">{c.kind === 'call' ? 'Called the family' : c.kind === 'reply' ? 'Family replied' : 'Note'}<span>{c.body}</span></div><span className="w">{fmtDay(c.date)}</span></div>
+              <div key={`c${i}`} className="ev"><span className="d g" /><div className="t">{contactTitle(c.kind)}<span>{c.body}</span></div><span className="w">{fmtDay(c.date)}</span></div>
             ))}
           </div>
         </section>
@@ -191,6 +220,73 @@ export default function FamilyDetail() {
           {d.address && <div className="head" style={{ marginTop: 10 }}><span className="sub">Address</span><b style={{ textAlign: 'right' }}>{d.address}</b></div>}
           <div className="head" style={{ marginTop: 10 }}><span className="sub">Kids</span><b style={{ textAlign: 'right' }}>{d.kids.map((k) => `${firstName(k.name)} (${progLabel(k.program)})`).join(', ')}</b></div>
         </section>
+
+        {!IS_DEMO && (
+          <section className={`card white s12 ${cls('consent') ?? ''}`.trim()}>
+            <div className="head">
+              <div>
+                <div className="title" style={{ fontSize: 19 }}>Email preferences and consent</div>
+                <div className="sub" style={{ marginTop: 2 }}>
+                  Every email includes a one-click unsubscribe link. Unsubscribed families are never emailed.
+                </div>
+              </div>
+              {!hasEmail ? (
+                <span className="pill call-them">No email on file</span>
+              ) : isUnsubscribed ? (
+                <span className="pill unsub">Unsubscribed</span>
+              ) : (
+                <span className="pill good-soft">Subscribed</span>
+              )}
+            </div>
+
+            <div className="divider" style={{ margin: '14px 0' }} />
+
+            <div className="head" style={{ flexWrap: 'wrap', gap: 12 }}>
+              <div className="sub" style={{ fontSize: 14, color: 'var(--ink-2)' }}>
+                {!hasEmail ? (
+                  'Add an email address in Contact above to enable follow-up emails.'
+                ) : isUnsubscribed ? (
+                  <>Unsubscribed on <b>{fmtDay(d.email_unsubscribed_at)}</b>. Only re-subscribe if the guardian asked to receive emails again.</>
+                ) : d.email_consent_at ? (
+                  <>
+                    Consent recorded on <b>{fmtDay(d.email_consent_at)}</b>
+                    {d.email_consent_method ? ` · ${d.email_consent_method.replace(/_/g, ' ')}` : ''}
+                    {d.email_consent_by ? ` · by ${d.email_consent_by}` : ''}.
+                  </>
+                ) : (
+                  'No consent record yet. Record consent when the family agrees to email check-ins.'
+                )}
+              </div>
+
+              {hasEmail && (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {(isUnsubscribed || !d.email_consent_at) && (
+                    <button
+                      type="button"
+                      className="btn dark sm"
+                      disabled={consentBusy}
+                      onClick={() => void updateConsent(true)}
+                    >
+                      {consentBusy ? <span className="spin" /> : null}Record email consent
+                    </button>
+                  )}
+                  {!isUnsubscribed && (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      disabled={consentBusy}
+                      onClick={() => void updateConsent(false)}
+                    >
+                      Opt out of emails
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {consentErr && <div className="notice bad" role="alert" style={{ marginTop: 12, marginBottom: 0 }}>{consentErr}</div>}
+          </section>
+        )}
       </div>
 
       {src && src.photo_url && (

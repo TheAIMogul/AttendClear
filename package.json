@@ -28,6 +28,7 @@
     "hono": "^4.13.17",
     "jsqr": "^1.4.0",
     "lucide-react": "^1.70.0",
+    "postal-mime": "^4.2.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router": "^7.18.5",

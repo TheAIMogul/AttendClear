@@ -164,6 +164,53 @@ Risks or surprises:
 - QA caught a false-positive "too dark or washed out" luminance warning on sharp white printed sheets (`>90%` white background pixels); fixed in `src/lib/photoCheck.ts` so high luminance only warns when `!qrPayload && lapVar < 80`. Also extended `views.week` to include Sat/Sun in product mode for weekend youth programs.
 Next: M6 (Cloudflare Queues outbound pipeline, real family email via Cloudflare Email Service, inbound reply routing on `reply.attendclear.com`, unsubscribe/consent tracking, and Twilio A2P 10DLC checklist).
 
+## M6: Email to families, DONE, 2026-12-12
+Commit: v2.0.0-alpha.6 on production (pushed: yes)
+Built:
+- Created Cloudflare staging queues `attendclear-outbound-staging` and `attendclear-outbound-staging-dlq` and configured `OUTBOUND_QUEUE` producer/consumer (`max_batch_size: 10`, `max_retries: 3`, `retry_delay: 60`, dead-letter queue), `EMAIL_REPLY_DOMAIN: "reply.attendclear.com"`, and `"/unsubscribe/*"` in `assets.run_worker_first` in `wrangler.jsonc`. Regenerated `worker-configuration.d.ts` and installed `postal-mime`.
+- Added migration `migrations/0009_email_messaging.sql` adding `email_consent_at`, `email_consent_method`, `email_consent_by`, `email_unsubscribed_at`, and `unsubscribe_token` to `families`, performing an FK-safe rebuild of `messages` and `message_events` widening `channel` to include `'email'` with delivery metadata (`to_email`, `subject`, `reply_token`, `error_code`, `error_message`), and creating `email_reply_routes`.
+- Implemented `worker/lib/email-messaging.ts`: `enqueueFollowupEmail` (enforces email present, not unsubscribed, draft present), `processOutboundBatch` Queue consumer (re-checks unsubscribe right before sending; sends via Cloudflare Email Service `env.EMAIL.send` with `from: { email: 'hello@attendclear.com', name: org.name }`, tokenized `replyTo: f-<token>@reply.attendclear.com`, RFC 8058 `List-Unsubscribe` + `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, both `text` and restrained `html`; retries transient `E_RATE_LIMIT_EXCEEDED`/`E_INTERNAL_SERVER_ERROR`/`E_EMAIL_SENDING_NOT_READY`; marks `E_RECIPIENT_SUPPRESSED` as `'bounced'`), public `GET/POST /unsubscribe/:token` (no auth required), org-scoped `POST /api/families/:id/consent`, and inbound `email()` handler (`PostalMime`, token & `In-Reply-To` lookup, quote stripping, rejects unknown recipients, never auto-sends).
+- Updated `worker/lib/messaging.ts` (checks org ownership `404` before rejecting SMS/WhatsApp in product mode with `400 channel_coming_soon`; demo sandbox untouched), `worker/lib/followups.ts` (email wording in product mode), `worker/lib/views.ts` (exposes email metadata, consent, unsubscribe fields), and exported `queue` and `email` handlers in `worker/index.ts`.
+- Updated product-mode UI (`src/pages/Calls.tsx`, `src/pages/Today.tsx`, `src/pages/FamilyDetail.tsx`, `src/styles.css`): `"Send email"` primary CTA, muted `"Text: coming soon"`, `"Call them"` and `"Unsubscribed"` badges/notices, email delivery status pills (`Queued`/`Sent`/`Bounced`/`Failed`/`Suppressed`/`Replied`), `"Email preferences and consent"` card on `FamilyDetail`, and inbound email replies in threads (`IS_DEMO` WhatsApp/SMS sandbox untouched).
+- Enabled Cloudflare Email Routing on `reply.attendclear.com` (`tag: caa422073e994d8b970d1d225fe1bf6b`, `status: "ready"`):
+  - `MX reply.attendclear.com` -> `route1.mx.cloudflare.net` (82), `route2.mx.cloudflare.net` (94), `route3.mx.cloudflare.net` (98)
+  - `TXT reply.attendclear.com` -> `"v=spf1 include:_spf.mx.cloudflare.net ~all"`
+  - `TXT attendclear.com` -> `"v=spf1 include:_spf.mx.cloudflare.net ~all"` (already present alongside M2 Email Sending SPF/DKIM/DMARC records)
+Proof:
+- `npm run lint`: 0 errors (39 warnings across 90 files).
+- `npm run typecheck` (`tsc -b`) and `npx tsc -p test/tsconfig.json --noEmit`: passed cleanly.
+- `npm test` (`vitest run --maxWorkers=2`): 9 test files passed, 29/29 tests passed:
+  - `test/email-messaging.test.ts` (4 tests): outbound email enqueue + Queue consumer (`createMessageBatch` + `getQueueResult`) verifying `from`, `replyTo`, RFC 8058 `List-Unsubscribe` + `List-Unsubscribe-Post`, `text` + `html`, DB `sent`, and `400 channel_coming_soon` for SMS; transient `E_RATE_LIMIT_EXCEEDED` triggers `msg.retry()` and `E_RECIPIENT_SUPPRESSED` marks `'bounced'` + `ack()`; public `POST` and `GET /unsubscribe/:token` block both Queue delivery (`'suppressed'`, `EMAIL.send` never called) and API resend (`400 unsubscribed`), plus `POST /api/families/:id/consent`; inbound `worker.email()` parses RFC-5322 via `PostalMime`, strips quoted history, writes `messages`/`contacts`, flips `followups.status = 'replied'`, and rejects unknown token with `setReject('Unknown recipient')`.
+  - `test/isolation.test.ts` (4 tests): expanded to 30 Org B single-resource routes -> `404` for Org A (including `POST /api/families/:id/consent` and ownership check before channel validation on `POST /api/followups/:id/send`).
+  - All 7 prior test files passed.
+- E2E + visual QA (`@qa-verifier`): 14 screenshots captured and visually verified at 1440px and 375px wide under `reports/checkpoints/M6/*-{1440,375}.png` (Calls all 4 states, Today `"Call them"` pills, FamilyDetail consent card, public `/unsubscribe/:token`; fixed 9px 375px overflow on standalone unsubscribe HTML with `*{box-sizing:border-box}`). Zero Fraunces/Tidepath/Marisol/NaN/dash punctuation.
+- Staging migration and deploy: `npm run db:staging` applied `0009_email_messaging.sql` (21 commands in 10.40ms, ✅) to `attendclear-staging` (`9f2e1085-3d6a-430b-ae6f-ebd1e4dada2a`); `npm run deploy:staging` deployed `attendclear-staging` Version ID `7852b531-190d-4ab2-a30c-2f78afb4de49` with `OUTBOUND_QUEUE` producer/consumer and `email()` handler.
+- Live checks: `https://staging.attendclear.com` -> `HTTP/2 302` to Cloudflare Access; `https://demo.attendclear.com` -> `200` untouched; `https://attendclear.com` -> `200` untouched.
+Not done / deferred:
+- Binding `reply.attendclear.com` catch-all Email Routing rule to `attendclear-staging` via Cloudflare MCP is handed off immediately after this deploy; live SMS/WhatsApp sending remains deferred until Twilio A2P 10DLC approval (see QUESTION 2 below).
+Risks or surprises:
+- `test/isolation.test.ts` caught that rejecting `channel !== 'email'` (`400`) before checking `followups.org_id` (`404`) could leak existence of another org's follow-up ID; moved the org-ownership lookup before channel validation in `worker/lib/messaging.ts`.
+Next: M7 (real PDF report export via `pdf-lib`, Cloudflare Turnstile on public forms, OpenAI `store: false` + AI payload trimming, nightly D1 R2 backup + verified restore, and held WAF GATE).
+
+## QUESTION 2: Submit Twilio A2P 10DLC brand and campaign registration, 2026-12-12
+Why this needs a human:
+SMS carrier compliance (The Campaign Registry / Twilio A2P 10DLC) requires legal entity verification, EIN matching, and payment of carrier registration fees by the business owner. Lead time is 1 to 5 business days for Brand registration (longer for newly issued EINs) plus 1 to 3 weeks for Campaign vetting, so submitting now keeps SMS on track to launch right after the email pilot.
+Fees (current Twilio / TCR schedule):
+- Low-Volume Standard Brand (recommended if entity has an EIN, under 6,000 messages/day): $4.50 one-time Brand registration + $15 one-time Campaign vetting + $1.50/month (Low-Volume Mixed) or $3/month (501(c)(3) Charity) or $10/month (Standard).
+- Standard Brand (EIN, over 6,000 messages/day): $46 one-time Brand registration (includes Secondary Vetting) + $15 Campaign vetting + monthly campaign fee.
+- Sole Proprietor (only if no EIN exists; 1 phone number max; TCR forbids Sole Proprietor if an EIN exists): $4.50 Brand + $15 Campaign vetting + $2/month.
+Exact details to prepare and submit in Twilio Console -> Trust Hub -> A2P 10DLC:
+1. Legal business identity: exact legal business name matching IRS CP 575 or 147C letter (do not use W-9 formatting), legal structure, EIN (`00-0000000`), industry (`NOT_FOR_PROFIT` or `TECHNOLOGY`), business mailing address, and live public website (`https://attendclear.com` with no login wall; TCR screenshots it).
+2. Authorized representative: full name, job title, email address, E.164 phone number (plus US/Canada mobile number for OTP if registering as Sole Proprietor).
+3. Campaign registration fields:
+   - Use case: `LOW_VOLUME` Mixed (or `ACCOUNT_NOTIFICATION` / `CUSTOMER_CARE`).
+   - Campaign description: "Two-way attendance check-ins and family support follow-up messages from youth program staff to enrolled guardians."
+   - Opt-in flow: point to the public sign-up / enrollment form showing an unchecked SMS consent checkbox, message frequency disclosure, "Message and data rates may apply", and links to `/privacy` (explicitly stating SMS opt-in data and phone numbers are never shared with third parties for marketing) and `/terms`.
+   - Sample messages (2 to 5): include program/organization name and `"Reply STOP to opt out"` on each sample, plus configured `OPT-IN`, `STOP`, and `HELP` auto-replies.
+Decision needed from Micah:
+Once your business entity and EIN are finalized, submit this Brand + Campaign registration in Twilio Trust Hub and drop the approved Twilio credentials into Cloudflare Worker secrets when ready to enable SMS in post-pilot v2.1.
+
+
 
 
 

@@ -183,17 +183,23 @@ export default function Today() {
           <div className="sub" style={{ marginTop: 2 }}>Ranked by risk, then time without contact</div>
           <div className="list" style={{ marginTop: 6 }}>
             {w.call.length === 0 && <div className="sub" style={{ padding: '18px 0' }}>Nobody needs a call right now.</div>}
-            {w.call.map((f) => (
-              <Link key={f.id} to={`/calls/${f.id}`} className="li">
-                <Avatar text={f.kid_initials} seed={f.kid_id} />
-                <div style={{ minWidth: 0 }}>
-                  <div className="n">{f.kid_name} <span className="lang">{LANG_SHORT[f.language]}</span></div>
-                  <div className="r">{f.reason}</div>
-                  <Strip dots={f.strip} max={11} />
-                </div>
-                <SevBadge severity={f.severity} />
-              </Link>
-            ))}
+            {w.call.map((f) => {
+              const callOnly = !IS_DEMO && (!f.guardian_email || f.email_unsubscribed)
+              return (
+                <Link key={f.id} to={`/calls/${f.id}`} className="li">
+                  <Avatar text={f.kid_initials} seed={f.kid_id} />
+                  <div style={{ minWidth: 0 }}>
+                    <div className="n">{f.kid_name} <span className="lang">{LANG_SHORT[f.language]}</span></div>
+                    <div className="r">{f.reason}</div>
+                    <Strip dots={f.strip} max={11} />
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+                    <SevBadge severity={f.severity} />
+                    {callOnly && <span className="pill call-them">Call them</span>}
+                  </div>
+                </Link>
+              )
+            })}
             {w.watch.length > 0 && (
               <Link to="/calls?status=watch" className="li">
                 <div className="av g6">{w.watch.length}</div>

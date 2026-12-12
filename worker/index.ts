@@ -7,6 +7,7 @@ import { SEED_STATEMENTS } from './seed/seed-sql';
 import * as auth from './lib/auth';
 import { refreshFollowups, draftMessage, featuresFor } from './lib/followups';
 import * as edits from './lib/edits';
+import * as emailMsg from './lib/email-messaging';
 import * as imports from './lib/imports';
 import * as integrations from './lib/integrations';
 import * as messaging from './lib/messaging';
@@ -257,8 +258,9 @@ export function createApp(mode: AppMode) {
   app.post('/api/followups/:id/send', async (c) => {
     const orgId = c.get('orgId');
     const id = Number(c.req.param('id'));
-    const body = await c.req.json<{ channel?: 'whatsapp' | 'sms' }>().catch(() => ({} as { channel?: 'whatsapp' | 'sms' }));
-    await messaging.send(c.env, orgId, c.executionCtx, id, body.channel === 'sms' ? 'sms' : 'whatsapp');
+    const body = await c.req.json<{ channel?: 'whatsapp' | 'sms' | 'email' }>().catch(() => ({} as { channel?: 'whatsapp' | 'sms' | 'email' }));
+    const channel = body.channel ?? (mode === 'product' ? 'email' : 'whatsapp');
+    await messaging.send(c.env, orgId, c.executionCtx, id, channel, origin(c));
     return c.json(await fu(c.env, orgId, id));
   });
   app.post('/api/followups/:id/called', async (c) => {
@@ -319,6 +321,10 @@ export function createApp(mode: AppMode) {
   });
   app.get('/api/families', async (c) => c.json(await views.familyList(c.env, c.get('orgId'))));
   app.get('/api/families/:id', async (c) => { const f = await views.familyDetail(c.env, c.get('orgId'), Number(c.req.param('id'))); if (!f) throw new HttpError(404, 'no_family', 'No such family.'); return c.json(f); });
+  app.post('/api/families/:id/consent', async (c) => {
+    const body = await c.req.json<{ consent?: boolean; method?: string }>().catch(() => ({}));
+    return c.json(await emailMsg.recordConsent(c.env, c.get('orgId'), Number(c.req.param('id')), body, staffDisplayName(c, mode)));
+  });
   app.get('/api/mentors', async (c) => c.json(await views.mentorList(c.env, c.get('orgId'))));
   app.get('/api/mentors/:id', async (c) => { const m = await views.mentorDetail(c.env, c.get('orgId'), Number(c.req.param('id'))); if (!m) throw new HttpError(404, 'no_mentor', 'No such mentor.'); return c.json(m); });
   app.get('/api/signups', async (c) => c.json(await views.signupList(c.env, c.get('orgId'))));
@@ -464,6 +470,16 @@ export function createApp(mode: AppMode) {
   app.get('/api/health', (c) => c.json({ ok: true, mode, today: todayISO(c.env) }));
   app.all('/api/*', (c) => c.json({ error: { code: 'not_found', message: 'No such endpoint.' } }, 404));
 
+  /* ---------- Public RFC 8058 One-Click Unsubscribe (no auth required) ---------- */
+  app.get('/unsubscribe/:token', async (c) => {
+    const res = await emailMsg.handleUnsubscribe(c.env, c.req.param('token'));
+    return c.html(emailMsg.renderUnsubscribeHtml(res.ok, res.orgName), res.ok ? 200 : 404);
+  });
+  app.post('/unsubscribe/:token', async (c) => {
+    const res = await emailMsg.handleUnsubscribe(c.env, c.req.param('token'));
+    return c.json({ ok: res.ok }, res.ok ? 200 : 404);
+  });
+
   return app;
 }
 
@@ -473,6 +489,12 @@ const productApp = createApp('product');
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     return (isDemo(env) ? demoApp : productApp).fetch(request, env, ctx);
+  },
+  async queue(batch: MessageBatch<emailMsg.OutboundEmailJob>, env: Env) {
+    await emailMsg.processOutboundBatch(batch, env);
+  },
+  async email(message: ForwardableEmailMessage, env: Env) {
+    await emailMsg.handleInboundEmail(message, env);
   },
   async scheduled(e: ScheduledController, env: Env, ctx: ExecutionContext) {
     // Demo mode: 5-min auto-reset + daily 6am Miami refresh
@@ -509,4 +531,4 @@ export default {
       }
     })());
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<Env, emailMsg.OutboundEmailJob>;

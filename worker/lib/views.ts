@@ -49,7 +49,21 @@ async function messagesFor(env: Env, orgId: number, followupIds: number[]): Prom
   const ev = msgs.length ? await all(env, `SELECT * FROM message_events WHERE org_id=? AND message_id IN (${msgs.map(() => '?').join(',')}) ORDER BY at, id`, orgId, ...msgs.map((m) => m.id)) : [];
   for (const m of msgs) {
     const list = out.get(m.followup_id) || [];
-    list.push({ id: m.id, direction: m.direction, channel: m.channel, body: m.body, provider: m.provider, provider_message_id: m.provider_message_id, status: m.status, created_at: m.created_at, events: ev.filter((e) => e.message_id === m.id).map((e) => ({ status: e.status, at: e.at })) });
+    list.push({
+      id: m.id,
+      direction: m.direction,
+      channel: m.channel,
+      body: m.body,
+      to_email: m.to_email ?? null,
+      subject: m.subject ?? null,
+      error_code: m.error_code ?? null,
+      error_message: m.error_message ?? null,
+      provider: m.provider,
+      provider_message_id: m.provider_message_id,
+      status: m.status,
+      created_at: m.created_at,
+      events: ev.filter((e) => e.message_id === m.id).map((e) => ({ status: e.status, at: e.at })),
+    });
     out.set(m.followup_id, list);
   }
   return out;
@@ -70,6 +84,7 @@ export async function followupItems(env: Env, orgId: number, where: string, ...b
   const q = currentQuarter(today, org.fiscal_year_start_month);
   const rows = await all(env, `SELECT fu.*, k.first_name, k.last_name, k.preferred_name, k.grade, k.school, k.program, k.site,
       f.household_name, f.primary_contact_name AS guardian, f.relationship, f.phone,
+      f.email AS guardian_email, f.email_unsubscribed_at, f.email_consent_at,
       (SELECT m.full_name FROM matches x JOIN mentors m ON m.id=x.mentor_id AND m.org_id=x.org_id WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL ORDER BY x.started_at DESC LIMIT 1) AS mentor,
       (SELECT x.started_at FROM matches x WHERE x.org_id=k.org_id AND x.kid_id=k.id AND x.ended_at IS NULL ORDER BY x.started_at DESC LIMIT 1) AS mentor_since,
       (SELECT MAX(happened_at) FROM contacts c WHERE c.org_id=k.org_id AND c.kid_id=k.id) AS last_contact
@@ -104,7 +119,8 @@ export async function followupItems(env: Env, orgId: number, where: string, ...b
     const next = reason.next ?? fmtNext(await nextSession(env, orgId, r.program, r.site, today));
     items.push({
       id: r.id, kid_id: r.kid_id, kid_name: kidName, kid_initials: initials(kidName), kid_grade: r.grade, kid_school: r.school,
-      family_id: r.family_id, household_name: r.household_name, guardian_name: r.guardian, guardian_relationship: r.relationship || 'Mom', guardian_phone: r.phone,
+      family_id: r.family_id, household_name: r.household_name, guardian_name: r.guardian, guardian_relationship: r.relationship || 'Mom', guardian_phone: r.phone || '',
+      guardian_email: r.guardian_email || null, email_unsubscribed: !!r.email_unsubscribed_at, email_consent_at: r.email_consent_at || null,
       language: (r.language || 'en') as Lang, severity: r.severity, severity_score: r.severity_score ?? 0, severity_confidence: r.severity_confidence ?? 0, needs_staff_review: !!r.needs_review,
       reason: reasonBits.join(' · '), headline: headline({ weekday }, consecutive, misses30, r.program, contacted),
       consecutive_misses: consecutive, misses_30d: misses30, last_present: lastPresent,
@@ -300,7 +316,7 @@ export async function kidDetail(env: Env, orgId: number, id: number): Promise<Ki
     const missed = (JSON.parse(f.reason_json || '{}').missed || []) as string[];
     if (f.severity === 'urgent' || f.severity === 'call') history.push({ kind: f.severity, title: f.severity === 'urgent' ? 'Flagged Urgent' : 'Flagged for a call', detail: `${missed.length ? `Missed ${missed.map(md).join(', ')}. ` : ''}${f.draft_text ? `${LANG_NAME[f.language]} message drafted.` : ''}`, date: f.created_at });
     else history.push({ kind: 'watch', title: 'Marked "keep an eye"', detail: 'One miss. No call needed yet.', date: f.created_at });
-    if (f.sent_at) history.push({ kind: 'sent', title: 'Message sent on WhatsApp', detail: `To ${k.primary_contact_name}`, date: f.sent_at });
+    if (f.sent_at) history.push({ kind: 'sent', title: isDemo(env) ? 'Message sent on WhatsApp' : 'Email sent', detail: `To ${k.primary_contact_name}`, date: f.sent_at });
     if (f.replied_at) history.push({ kind: 'reply', title: 'Family replied', detail: '', date: f.replied_at });
   }
   for (const c of await all(env, `SELECT * FROM contacts WHERE org_id=? AND kid_id=?`, orgId, id)) history.push({ kind: 'contact', title: c.kind === 'reply' ? 'Family replied' : 'Called the family', detail: c.body || '', date: c.happened_at });
@@ -370,7 +386,9 @@ export async function familyDetail(env: Env, orgId: number, id: number): Promise
   const fus = await all(env, `SELECT fu.*, k.first_name FROM followups fu JOIN kids k ON k.id=fu.kid_id AND k.org_id=fu.org_id WHERE fu.org_id=? AND fu.family_id=? ORDER BY fu.created_at DESC`, orgId, id);
   const contacts = await all(env, `SELECT * FROM contacts WHERE org_id=? AND family_id=? ORDER BY happened_at DESC`, orgId, id);
   return {
-    id, household_name: f.household_name, guardian_name: f.primary_contact_name, relationship: f.relationship || 'Mom', phone: f.phone, email: f.email, language: f.language, neighborhood: f.neighborhood, address: f.address,
+    id, household_name: f.household_name, guardian_name: f.primary_contact_name, relationship: f.relationship || 'Mom', phone: f.phone || '', email: f.email || null,
+    email_consent_at: f.email_consent_at || null, email_consent_method: f.email_consent_method || null, email_consent_by: f.email_consent_by || null, email_unsubscribed_at: f.email_unsubscribed_at || null,
+    language: f.language, neighborhood: f.neighborhood, address: f.address,
     kids: kids.map((k) => ({ id: k.id, name: `${k.first_name} ${k.last_name}`, grade: k.grade, school: k.school, program: k.program, site: k.site, status: k.status })),
     sources,
     school_changes: changes.map((h) => ({ kid_name: `${h.first_name} ${h.last_name}`, from_school: h.from_school, to_school: h.to_school, changed_at: h.changed_at, note: h.note })),

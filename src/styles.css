@@ -1260,4 +1260,14 @@ h1.ie{display:inline-flex}
   .print-sheet-page .psheet-table tr{break-inside:avoid}
 }
 
+/* ---------- M6: email messaging, consent, call-only badges ---------- */
+.pill.call-them{color:#B86A1E;background:rgba(240,150,60,.14);height:24px;padding:0 10px;font-size:12px}
+.pill.unsub{color:var(--urgent);background:rgba(229,72,77,.10);height:24px;padding:0 10px;font-size:12px}
+.pill.good-soft{color:var(--good);background:rgba(47,163,107,.12)}
+.coming-soon{color:var(--ink-3)!important;border-style:dashed!important;opacity:.75!important}
+.bub .subj{font-weight:600;font-size:13.5px;margin-bottom:6px;opacity:.9}
+.bub.err{box-shadow:0 0 0 1.5px rgba(229,72,77,.55)}
+.bub .berr{margin-top:8px;padding:6px 10px;border-radius:10px;background:rgba(229,72,77,.18);font-size:13px}
+
+
 

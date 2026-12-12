@@ -202,7 +202,8 @@ export async function draftMessage(env: Env, orgId: number, f: KidFeatures, lang
     office_phone: officePhone || null, staff_name: senderName, organization: orgName,
   };
   const phonePrompt = officePhone ? `invite a reply or a call to ${officePhone}; ` : 'invite a reply; ';
-  const instructions = `You write short, warm, specific messages from ${orgName} to a parent or guardian. Write ONLY in ${LANG_NAME[L]}${L === 'ht' ? ' (Kreyòl ayisyen, standard orthography)' : ''}. Use ONLY the facts provided, worded exactly as given (dates, program word, place). Never invent names, dates, reasons or events. Under 70 words. Plain words a busy parent reads quickly. No emojis, no bullet points.
+  const medium = isDemo(env) ? 'messages' : 'emails';
+  const instructions = `You write short, warm, specific ${medium} from ${orgName} to a parent or guardian. Write ONLY in ${LANG_NAME[L]}${L === 'ht' ? ' (Kreyòl ayisyen, standard orthography)' : ''}. Use ONLY the facts provided, worded exactly as given (dates, program word, place). Never invent names, dates, reasons or events. Under 70 words. Plain words a busy parent reads quickly. No emojis, no bullet points.
 Structure: greet the guardian respectfully by title and surname; say who is writing (${senderName} from ${orgName}); say ${facts.kid_name} missed the listed sessions; say ${mentorFirst ? `${mentorFirst}, the mentor, is asking about ${facts.kid_name}` : 'the team misses them'}; ask if everything is OK; give the next session; ${phonePrompt}sign "${senderName}, ${orgName}".`;
   const raw = await respond(env, orgId, 'draft', { instructions, input: `Facts (JSON): ${JSON.stringify(facts)}`, schema: DRAFT_SCHEMA, effort: 'low', timeoutMs: 40000 });
   const j = JSON.parse(raw) as { message: string; english: string; highlights: string[] };

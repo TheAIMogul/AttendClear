@@ -1,14 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { SUPPORTED_LANGUAGES } from '../../shared/languages'
 import type { CallsResponse, Fact, FollowupItem, Lang, MessageEvent } from '../../shared/types'
 import { api, errMsg } from '../api'
 import { useApp } from '../components/AppContext'
 import { Avatar, ErrorState, Highlighted, Icon, Seg, Shimmer, ShimmerCard, useIsPhone, type IconName } from '../components/ui'
 import { LANG_NAME, LANG_NATIVE, SEV, SEV_DOT, SEV_LEVEL, firstName, fmtDay, fmtWeekday, fmtWhen, gradeLabel, prob } from '../format'
+import { IS_DEMO } from '../mode'
 
 type Status = 'open' | 'sent' | 'replied' | 'watch'
 const FACT_ICON: Record<Fact['kind'], IconName> = { sheet: 'sheet', mentor: 'people', form: 'form', schedule: 'clock', contact: 'phone' }
-const EVENT_LABEL: Record<MessageEvent['status'], string> = { queued: 'Queued', sent: 'Sent', delivered: 'Delivered', read: 'Read', failed: 'Failed', received: 'Received' }
+const EVENT_LABEL: Record<MessageEvent['status'], string> = {
+  queued: 'Queued',
+  sent: 'Sent',
+  delivered: 'Delivered',
+  read: 'Read',
+  failed: 'Failed',
+  received: 'Replied',
+  bounced: 'Bounced',
+  suppressed: 'Suppressed',
+}
 
 function whenLabel(f: FollowupItem, status: Status) {
   if (status === 'sent') return f.sent_at ? fmtDay(f.sent_at) : 'Sent'
@@ -16,6 +27,17 @@ function whenLabel(f: FollowupItem, status: Status) {
   if (f.severity === 'urgent') return 'Today'
   if (f.severity === 'call') return 'This week'
   return 'Keep an eye'
+}
+
+function channelLabel(ch: FollowupItem['messages'][number]['channel']) {
+  if (ch === 'email') return 'Email'
+  if (ch === 'whatsapp') return 'WhatsApp'
+  return 'SMS'
+}
+
+function msgStatusLabel(status: string, direction: 'out' | 'in') {
+  if (direction === 'in') return 'Replied'
+  return EVENT_LABEL[status as MessageEvent['status']] ?? status
 }
 
 /* ---------------- inbox ---------------- */
@@ -43,13 +65,25 @@ function Inbox({ data, status, setStatus, selected, onPick }: {
             {status === 'open' ? 'Nobody needs a call right now.' : status === 'sent' ? 'No messages sent yet. Send one from To call.' : status === 'replied' ? 'No replies yet.' : 'Nobody to keep an eye on.'}
           </div>
         )}
-        {data?.items.map((f) => (
-          <button key={f.id} type="button" className={`li${selected === f.id ? ' on' : ''}`} onClick={() => onPick(f.id)} aria-current={selected === f.id}>
-            <Avatar text={f.kid_initials} seed={f.kid_id} />
-            <div style={{ minWidth: 0 }}><div className="n">{f.kid_name}</div><div className="r">{f.reason.split(' · ')[0]} · {LANG_NAME[f.language]}</div></div>
-            <div className="when"><span className={`sev ${SEV_DOT[f.severity]}`} />{whenLabel(f, status)}</div>
-          </button>
-        ))}
+        {data?.items.map((f) => {
+          const callOnly = !IS_DEMO && (!f.guardian_email || f.email_unsubscribed)
+          return (
+            <button key={f.id} type="button" className={`li${selected === f.id ? ' on' : ''}`} onClick={() => onPick(f.id)} aria-current={selected === f.id}>
+              <Avatar text={f.kid_initials} seed={f.kid_id} />
+              <div style={{ minWidth: 0 }}>
+                <div className="n">{f.kid_name}</div>
+                <div className="r">{f.reason.split(' · ')[0]} · {LANG_NAME[f.language] ?? f.language}</div>
+                {callOnly && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 5 }}>
+                    <span className="pill call-them">Call them</span>
+                    {f.email_unsubscribed && <span className="pill unsub">Unsubscribed</span>}
+                  </div>
+                )}
+              </div>
+              <div className="when"><span className={`sev ${SEV_DOT[f.severity]}`} />{whenLabel(f, status)}</div>
+            </button>
+          )
+        })}
       </div>
       {status === 'open' && !!data?.counts.watch && (
         <button type="button" className="li" style={{ display: 'grid' }} onClick={() => setStatus('watch')}>
@@ -68,15 +102,20 @@ function Inbox({ data, status, setStatus, selected, onPick }: {
 function Bubble({ m, today }: { m: FollowupItem['messages'][number]; today: string }) {
   const evs = m.events
   const cur = evs.length ? evs[evs.length - 1].status : m.status
+  const isError = cur === 'bounced' || cur === 'failed' || cur === 'suppressed'
   return (
-    <div className={`bub ${m.direction}`}>
-      {m.body}
+    <div className={`bub ${m.direction}${isError ? ' err' : ''}`}>
+      {m.subject && <div className="subj">{m.subject}</div>}
+      <div style={{ whiteSpace: 'pre-wrap' }}>{m.body}</div>
+      {m.error_message && <div className="berr">{m.error_message}</div>}
       <div className="st">
-        <span>{m.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}</span>
+        <span>{channelLabel(m.channel)}</span>
+        {m.channel === 'email' && m.to_email && m.direction === 'out' && <span>{m.to_email}</span>}
         {m.direction === 'out'
-          ? evs.map((e, i) => <span key={i} className={e.status === cur ? 'cur' : undefined}>{i > 0 && '→ '}{EVENT_LABEL[e.status] ?? e.status} {fmtWhen(e.at, today).replace('Today ', '')}</span>)
-          : <span>{fmtWhen(m.created_at, today)}</span>}
-        {m.direction === 'out' && !evs.length && <span className="cur">{m.status}</span>}
+          ? (evs.length > 0
+            ? evs.map((e, i) => <span key={i} className={e.status === cur ? 'cur' : undefined}>{i > 0 && '→ '}{EVENT_LABEL[e.status] ?? e.status} {fmtWhen(e.at, today).replace('Today ', '')}</span>)
+            : <span className="cur">{msgStatusLabel(m.status, m.direction)}</span>)
+          : <span className="cur">Replied · {fmtWhen(m.created_at, today)}</span>}
       </div>
     </div>
   )
@@ -131,6 +170,8 @@ function Detail({ id, initial, onChanged }: { id: number; initial: FollowupItem 
   const isOpen = f.status === 'open'
   const lang = f.language
   const sevText = `${SEV[f.severity]} · ${prob(f.severity_confidence)} sure · based on the last 60 days${f.needs_staff_review ? ' · worth a second look' : ''}`
+  const hasEmail = Boolean(f.guardian_email && f.guardian_email.trim())
+  const canSendEmail = !IS_DEMO && hasEmail && !f.email_unsubscribed
 
   return (
     <section className="card detail">
@@ -139,9 +180,17 @@ function Detail({ id, initial, onChanged }: { id: number; initial: FollowupItem 
         <Avatar text={f.kid_initials} seed={f.kid_id} />
         <div style={{ minWidth: 0 }}>
           <h1><Link to={`/people/kids/${f.kid_id}`}>{f.kid_name}</Link></h1>
-          <div className="sub" style={{ fontSize: 16, marginTop: 2 }}>{gradeLabel(f.kid_grade)} · {f.kid_school}{f.mentor_name ? ` · Mentor ${f.mentor_name}` : ''}</div>
+          <div className="sub" style={{ fontSize: 16, marginTop: 2 }}>
+            {[f.kid_grade ? gradeLabel(f.kid_grade) : '', f.kid_school, f.mentor_name ? `Mentor ${f.mentor_name}` : ''].filter(Boolean).join(' · ')}
+          </div>
         </div>
-        <div className="contact"><a className="btn ghost" href={`tel:${f.guardian_phone.replace(/[^\d+]/g, '')}`}><Icon name="phone" />Call {firstName(f.guardian_name)}</a></div>
+        <div className="contact">
+          {f.guardian_phone ? (
+            <a className="btn ghost" href={`tel:${f.guardian_phone.replace(/[^\d+]/g, '')}`}><Icon name="phone" />Call {firstName(f.guardian_name)}</a>
+          ) : (
+            <Link className="btn ghost" to={`/people/families/${f.family_id}`}>Family record</Link>
+          )}
+        </div>
       </div>
 
       <div className={`insight ${f.severity}`}>
@@ -159,10 +208,25 @@ function Detail({ id, initial, onChanged }: { id: number; initial: FollowupItem 
 
       <div className="composer">
         <div className="ctop">
-          <span className="eyebrow" style={{ display: 'inline-flex', gap: 10, alignItems: 'center' }}>To {f.guardian_name} · {f.guardian_phone}{savedAt > 0 && <span key={savedAt} className="savedflash" role="status"><Icon name="check" />Saved</span>}</span>
+          <span className="eyebrow" style={{ display: 'inline-flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            {IS_DEMO
+              ? `To ${f.guardian_name} · ${f.guardian_phone}`
+              : (
+                <>
+                  <span>To {f.guardian_name}{hasEmail ? ` · ${f.guardian_email}` : ' · No email on file'}</span>
+                  {f.email_unsubscribed && <span className="pill unsub">Unsubscribed from email</span>}
+                  {!hasEmail && <span className="pill call-them">Call them</span>}
+                </>
+              )}
+            {savedAt > 0 && <span key={savedAt} className="savedflash" role="status"><Icon name="check" />Saved</span>}
+          </span>
           {isOpen && (
-            <Seg<Lang> label="Message language" value={lang} onChange={(l) => l !== lang && act('lang', () => api.regenerate(f.id, l))}
-              options={(['es', 'en', 'ht'] as Lang[]).map((l) => ({ value: l, label: LANG_NATIVE[l] }))} />
+            <Seg<Lang>
+              label="Message language"
+              value={lang}
+              onChange={(l) => l !== lang && act('lang', () => api.regenerate(f.id, l))}
+              options={SUPPORTED_LANGUAGES.map((l) => ({ value: l.code as Lang, label: LANG_NATIVE[l.code as Lang] ?? l.name }))}
+            />
           )}
         </div>
         {busy === 'lang' || busy === 'rewrite' ? (
@@ -190,20 +254,73 @@ function Detail({ id, initial, onChanged }: { id: number; initial: FollowupItem 
         </div>
       </div>
 
+      {!IS_DEMO && isOpen && !hasEmail && (
+        <div className="notice" role="status" style={{ marginTop: 14, marginBottom: 0 }}>
+          <Icon name="phone" />
+          <span style={{ flex: 1, minWidth: 200 }}>No email on file. Call this family or add an email on their family page.</span>
+          <Link className="btn ghost sm" to={`/people/families/${f.family_id}`}>Add email</Link>
+        </div>
+      )}
+
+      {!IS_DEMO && isOpen && hasEmail && f.email_unsubscribed && (
+        <div className="notice bad" role="status" style={{ marginTop: 14, marginBottom: 0 }}>
+          <Icon name="info" />
+          <span style={{ flex: 1, minWidth: 200 }}>This family unsubscribed from emails. Call them instead.</span>
+          <Link className="btn ghost sm" to={`/people/families/${f.family_id}`}>Email preferences</Link>
+        </div>
+      )}
+
       {actErr && <div className="notice bad" role="alert" style={{ marginTop: 14, marginBottom: 0 }}>{actErr}</div>}
 
       {isOpen && !editing && (
-        <div className="sendbar">
-          <button className="btn dark lg" disabled={!!busy} onClick={() => act('send', () => api.send(f.id, 'whatsapp'), () => { startPoll(); toast('Sent to the WhatsApp sandbox') })}>
-            {busy === 'send' ? <span className="spin" /> : <Icon name="msg" />}Send on WhatsApp
-          </button>
-          <button className="btn ghost" disabled={!!busy} onClick={() => act('sms', () => api.send(f.id, 'sms'), startPoll)}>{busy === 'sms' ? <span className="spin dk" /> : null}Send SMS</button>
-          <button className="btn ghost" disabled={!!busy} onClick={() => { setForm('called'); setNote('') }}><Icon name="phone" />I called instead</button>
-          <button className="btn ghost" disabled={!!busy} onClick={() => act('rewrite', () => api.regenerate(f.id))}><Icon name="spark" />Rewrite</button>
-          <button className="btn ghost sm" disabled={!!busy} onClick={() => { setDraft(f.draft_text); setEditing(true) }}><Icon name="pen" />Edit</button>
-          <button className="btn ghost sm" disabled={!!busy} onClick={() => act('nn', () => api.notNeeded(f.id))}>Not needed</button>
-          <span className="sandbox" style={{ marginLeft: 'auto' }}><Icon name="info" style={{ width: 14, height: 14 }} />Sandbox: WhatsApp Business API</span>
-        </div>
+        IS_DEMO ? (
+          <div className="sendbar">
+            <button className="btn dark lg" disabled={!!busy} onClick={() => act('send', () => api.send(f.id, 'whatsapp'), () => { startPoll(); toast('Sent to the WhatsApp sandbox') })}>
+              {busy === 'send' ? <span className="spin" /> : <Icon name="msg" />}Send on WhatsApp
+            </button>
+            <button className="btn ghost" disabled={!!busy} onClick={() => act('sms', () => api.send(f.id, 'sms'), startPoll)}>{busy === 'sms' ? <span className="spin dk" /> : null}Send SMS</button>
+            <button className="btn ghost" disabled={!!busy} onClick={() => { setForm('called'); setNote('') }}><Icon name="phone" />I called instead</button>
+            <button className="btn ghost" disabled={!!busy} onClick={() => act('rewrite', () => api.regenerate(f.id))}><Icon name="spark" />Rewrite</button>
+            <button className="btn ghost sm" disabled={!!busy} onClick={() => { setDraft(f.draft_text); setEditing(true) }}><Icon name="pen" />Edit</button>
+            <button className="btn ghost sm" disabled={!!busy} onClick={() => act('nn', () => api.notNeeded(f.id))}>Not needed</button>
+            <span className="sandbox" style={{ marginLeft: 'auto' }}><Icon name="info" style={{ width: 14, height: 14 }} />Sandbox: WhatsApp Business API</span>
+          </div>
+        ) : (
+          <div className="sendbar">
+            {canSendEmail ? (
+              <button
+                className="btn dark lg"
+                disabled={!!busy}
+                onClick={() => act('send', () => api.send(f.id, 'email'), () => { startPoll(); toast('Email queued for delivery.') })}
+              >
+                {busy === 'send' ? <span className="spin" /> : <Icon name="msg" />}Send email
+              </button>
+            ) : (
+              <button
+                className="btn dark lg"
+                disabled={!!busy}
+                onClick={() => { setForm('called'); setNote('') }}
+              >
+                <Icon name="phone" />I called them
+              </button>
+            )}
+            {canSendEmail && (
+              <button className="btn ghost" disabled={!!busy} onClick={() => { setForm('called'); setNote('') }}>
+                <Icon name="phone" />I called them
+              </button>
+            )}
+            <button type="button" className="btn ghost sm coming-soon" disabled aria-disabled="true">
+              Text: coming soon
+            </button>
+            {canSendEmail && (
+              <>
+                <button className="btn ghost sm" disabled={!!busy} onClick={() => act('rewrite', () => api.regenerate(f.id))}><Icon name="spark" />Rewrite</button>
+                <button className="btn ghost sm" disabled={!!busy} onClick={() => { setDraft(f.draft_text); setEditing(true) }}><Icon name="pen" />Edit</button>
+              </>
+            )}
+            <button className="btn ghost sm" disabled={!!busy} onClick={() => act('nn', () => api.notNeeded(f.id))}>Not needed</button>
+          </div>
+        )
       )}
 
       {form && (
@@ -227,15 +344,24 @@ function Detail({ id, initial, onChanged }: { id: number; initial: FollowupItem 
       {f.messages.length > 0 && (
         <div className="thread" aria-live="polite">
           {f.messages.map((m) => <Bubble key={m.id} m={m} today={today} />)}
-          {polling && <div className="sub" style={{ fontSize: 13, alignSelf: 'flex-end', display: 'flex', gap: 6, alignItems: 'center' }}><span className="spin dk" style={{ width: 12, height: 12 }} />Watching for delivery receipts…</div>}
+          {polling && <div className="sub" style={{ fontSize: 13, alignSelf: 'flex-end', display: 'flex', gap: 6, alignItems: 'center' }}><span className="spin dk" style={{ width: 12, height: 12 }} />Watching for delivery status…</div>}
         </div>
       )}
 
       {f.status === 'sent' && !form && (
         <div className="sendbar">
-          <button className="btn dark" onClick={() => { setForm('replied'); setNote('') }}><Icon name="text" />They replied</button>
-          <a className="btn ghost" href={`tel:${f.guardian_phone.replace(/[^\d+]/g, '')}`}><Icon name="phone" />Call {firstName(f.guardian_name)}</a>
-          <span className="sandbox" style={{ marginLeft: 'auto' }}><Icon name="info" style={{ width: 14, height: 14 }} />Sandbox: WhatsApp Business API</span>
+          <button className="btn dark" onClick={() => { setForm('replied'); setNote('') }}><Icon name="text" />{IS_DEMO ? 'They replied' : 'Log a reply'}</button>
+          {!IS_DEMO && (
+            <button className="btn ghost" onClick={() => { setForm('called'); setNote('') }}><Icon name="phone" />I called them</button>
+          )}
+          {f.guardian_phone && (
+            <a className="btn ghost" href={`tel:${f.guardian_phone.replace(/[^\d+]/g, '')}`}><Icon name="phone" />Call {firstName(f.guardian_name)}</a>
+          )}
+          {IS_DEMO ? (
+            <span className="sandbox" style={{ marginLeft: 'auto' }}><Icon name="info" style={{ width: 14, height: 14 }} />Sandbox: WhatsApp Business API</span>
+          ) : (
+            <span className="sandbox" style={{ marginLeft: 'auto' }}><Icon name="info" style={{ width: 14, height: 14 }} />Email replies arrive here automatically</span>
+          )}
         </div>
       )}
 
