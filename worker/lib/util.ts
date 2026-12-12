@@ -1,6 +1,8 @@
 // Small shared helpers: dates on the frozen demo clock, name normalization, string similarity.
 
-export type Env = Cloudflare.Env & { OPENAI_API_KEY?: string; AI_GATEWAY_ID: string };
+export type AppMode = 'demo' | 'product';
+export type Env = Cloudflare.Env & { OPENAI_API_KEY?: string; AI_GATEWAY_ID: string; APP_MODE?: string };
+export const isDemo = (env: Env): boolean => env.APP_MODE === 'demo';
 
 /** The demo clock: date frozen at DEMO_TODAY, time of day is the real current time in Miami. */
 export function nowISO(env: Env): string {

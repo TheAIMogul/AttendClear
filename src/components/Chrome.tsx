@@ -3,6 +3,7 @@ import { Link, NavLink, useNavigate } from 'react-router'
 import type { AboutResponse, SearchResult } from '../../shared/types'
 import { api, errMsg } from '../api'
 import { fmtFull, money } from '../format'
+import { IS_DEMO } from '../mode'
 import { useApp } from './AppContext'
 import { Modal } from './Photo'
 import { Icon, Shimmer, useDebounced, useEscape, type IconName } from './ui'
@@ -227,18 +228,18 @@ export function Header() {
             <div style={{ padding: '8px 12px 6px' }}><b>Marisol</b><div className="sub" style={{ fontSize: 13 }}>Program manager · Tidepath</div></div>
             <div className="divider" style={{ margin: '6px 0' }} />
             <button role="menuitem" className="phone-only" onClick={() => { setMenu(false); setPalette(true) }}><Icon name="search" />Search</button>
-            <Link role="menuitem" to="/lab" onClick={closeMenu}><Icon name="db" />Build a dataset</Link>
+            {IS_DEMO && <Link role="menuitem" to="/lab" onClick={closeMenu}><Icon name="db" />Build a dataset</Link>}
             <Link role="menuitem" to="/integrations" onClick={closeMenu}><Icon name="plug" />Connected tools</Link>
-            <Link role="menuitem" to="/early-access" onClick={closeMenu}><Icon name="spark" />Become an early tester</Link>
-            <Link role="menuitem" to="/signup" onClick={closeMenu}><Icon name="form" />Public sign-up form</Link>
+            {IS_DEMO && <Link role="menuitem" to="/early-access" onClick={closeMenu}><Icon name="spark" />Become an early tester</Link>}
+            {IS_DEMO && <Link role="menuitem" to="/signup" onClick={closeMenu}><Icon name="form" />Public sign-up form</Link>}
             <button role="menuitem" onClick={() => { setMenu(false); setAbout(true) }}><Icon name="info" />About and AI spend</button>
-            <button role="menuitem" onClick={() => { setMenu(false); reset.ask() }}><Icon name="reset" />Reset demo</button>
+            {IS_DEMO && <button role="menuitem" onClick={() => { setMenu(false); reset.ask() }}><Icon name="reset" />Reset demo</button>}
           </div>
         )}
       </div>
       {palette && <CommandPalette onClose={() => setPalette(false)} />}
       {about && <AboutDialog onClose={() => setAbout(false)} />}
-      {reset.dialog}
+      {IS_DEMO && reset.dialog}
     </header>
   )
 }

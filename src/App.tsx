@@ -1,9 +1,10 @@
 import { useEffect } from 'react'
-import { Link, Outlet, Route, Routes, useLocation } from 'react-router'
+import { Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router'
 import { AppProvider, useApp } from './components/AppContext'
 import { DemoBanner, Header, PhoneBar } from './components/Chrome'
 import LaunchPopup from './components/LaunchPopup'
 import { IconSprite } from './components/ui'
+import { IS_DEMO } from './mode'
 import Welcome from './pages/Welcome'
 import Stage from './pages/Stage'
 import Today from './pages/Today'
@@ -29,13 +30,13 @@ function Layout() {
   }, [pathname, refreshCounts])
   return (
     <>
-      <DemoBanner />
+      {IS_DEMO && <DemoBanner />}
       <Header />
       <main className="wrap">
         <Outlet />
       </main>
       <PhoneBar />
-      <LaunchPopup />
+      {IS_DEMO && <LaunchPopup />}
     </>
   )
 }
@@ -55,8 +56,8 @@ export default function App() {
     <AppProvider>
       <IconSprite />
       <Routes>
-        <Route path="/" element={<Stage />} />
-        <Route path="/welcome" element={<Welcome />} />
+        <Route path="/" element={IS_DEMO ? <Stage /> : <Navigate to="/today" replace />} />
+        {IS_DEMO && <Route path="/welcome" element={<Welcome />} />}
         <Route path="/signup" element={<Signup />} />
         <Route path="/early-access" element={<EarlyAccess />} />
         <Route element={<Layout />}>
@@ -71,7 +72,7 @@ export default function App() {
           <Route path="/people/mentors/:id" element={<MentorDetail />} />
           <Route path="/report" element={<Report />} />
           <Route path="/integrations" element={<Integrations />} />
-          <Route path="/lab" element={<Lab />} />
+          {IS_DEMO && <Route path="/lab" element={<Lab />} />}
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>

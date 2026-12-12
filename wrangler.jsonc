@@ -9,9 +9,11 @@
 		"not_found_handling": "single-page-application",
 		"run_worker_first": ["/api/*", "/hooks/*"]
 	},
-	"routes": [{ "pattern": "check.micahberkley.com", "custom_domain": true }, { "pattern": "chiggitycheck.micahberkley.com", "custom_domain": true }, { "pattern": "attendclear.com", "custom_domain": true }, { "pattern": "www.attendclear.com", "custom_domain": true }],
 	"workers_dev": true,
-	"observability": { "enabled": true },
+	"observability": {
+		"enabled": true,
+		"traces": { "enabled": true }
+	},
 	"upload_source_maps": true,
 	"d1_databases": [
 		{ "binding": "DB", "database_name": "chiggitycheck", "database_id": "46e62918-6367-4bb4-9f4c-6c97ee86edd4", "migrations_dir": "migrations" }
@@ -21,6 +23,7 @@
 	],
 	"ai": { "binding": "AI" },
 	"vars": {
+		"APP_MODE": "demo",
 		"DEMO_TODAY": "2026-09-23",
 		"DEMO_NOW": "2026-09-23T16:41:00-04:00",
 		"ORG_NAME": "Tidepath Family Alliance",
@@ -32,5 +35,97 @@
 		"VISION_MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
 		"VISION_FALLBACK_MODEL": "@cf/moondream/moondream3.1-9B-A2B"
 	},
-	"triggers": { "crons": ["0 11 * * *", "*/5 * * * *"] }
+	"triggers": { "crons": ["0 11 * * *", "*/5 * * * *"] },
+	"env": {
+		"demo": {
+			"name": "attendclear-demo",
+			"workers_dev": true,
+			"routes": [{ "pattern": "demo.attendclear.com", "custom_domain": true }],
+			"observability": {
+				"enabled": true,
+				"traces": { "enabled": true }
+			},
+			"d1_databases": [
+				{ "binding": "DB", "database_name": "chiggitycheck", "database_id": "46e62918-6367-4bb4-9f4c-6c97ee86edd4", "migrations_dir": "migrations" }
+			],
+			"r2_buckets": [
+				{ "binding": "PHOTOS", "bucket_name": "chiggitycheck-photos" }
+			],
+			"ai": { "binding": "AI" },
+			"vars": {
+				"APP_MODE": "demo",
+				"DEMO_TODAY": "2026-09-23",
+				"DEMO_NOW": "2026-09-23T16:41:00-04:00",
+				"ORG_NAME": "Tidepath Family Alliance",
+				"OFFICE_PHONE": "(305) 555-0142",
+				"STAFF_NAME": "Marisol",
+				"DECISIONS_MODEL": "gpt-6-luna",
+				"DRAFT_MODEL": "gpt-5.5",
+				"AI_GATEWAY_ID": "attendclear",
+				"VISION_MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
+				"VISION_FALLBACK_MODEL": "@cf/moondream/moondream3.1-9B-A2B"
+			},
+			"triggers": { "crons": ["0 11 * * *", "*/5 * * * *"] }
+		},
+		"staging": {
+			"name": "attendclear-staging",
+			"workers_dev": false,
+			"routes": [{ "pattern": "staging.attendclear.com", "custom_domain": true }],
+			"observability": {
+				"enabled": true,
+				"traces": { "enabled": true }
+			},
+			"d1_databases": [
+				{ "binding": "DB", "database_name": "attendclear-staging", "database_id": "9f2e1085-3d6a-430b-ae6f-ebd1e4dada2a", "migrations_dir": "migrations" }
+			],
+			"r2_buckets": [
+				{ "binding": "PHOTOS", "bucket_name": "attendclear-staging-photos" }
+			],
+			"ai": { "binding": "AI" },
+			"vars": {
+				"APP_MODE": "product",
+				"DEMO_TODAY": "2026-09-23",
+				"DEMO_NOW": "2026-09-23T16:41:00-04:00",
+				"ORG_NAME": "AttendClear",
+				"OFFICE_PHONE": "",
+				"STAFF_NAME": "Staff",
+				"DECISIONS_MODEL": "gpt-6-luna",
+				"DRAFT_MODEL": "gpt-5.5",
+				"AI_GATEWAY_ID": "attendclear",
+				"VISION_MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
+				"VISION_FALLBACK_MODEL": "@cf/moondream/moondream3.1-9B-A2B"
+			},
+			"triggers": { "crons": ["0 11 * * *"] }
+		},
+		"production": {
+			"name": "attendclear",
+			"workers_dev": false,
+			"observability": {
+				"enabled": true,
+				"traces": { "enabled": true }
+			},
+			// Provisioned at M8 launch GATE
+			"d1_databases": [
+				{ "binding": "DB", "database_name": "attendclear-prod", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+			],
+			"r2_buckets": [
+				{ "binding": "PHOTOS", "bucket_name": "attendclear-photos" }
+			],
+			"ai": { "binding": "AI" },
+			"vars": {
+				"APP_MODE": "product",
+				"DEMO_TODAY": "2026-09-23",
+				"DEMO_NOW": "2026-09-23T16:41:00-04:00",
+				"ORG_NAME": "AttendClear",
+				"OFFICE_PHONE": "",
+				"STAFF_NAME": "Staff",
+				"DECISIONS_MODEL": "gpt-6-luna",
+				"DRAFT_MODEL": "gpt-5.5",
+				"AI_GATEWAY_ID": "attendclear",
+				"VISION_MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
+				"VISION_FALLBACK_MODEL": "@cf/moondream/moondream3.1-9B-A2B"
+			},
+			"triggers": { "crons": ["0 11 * * *"] }
+		}
+	}
 }

@@ -29,3 +29,39 @@ Risks or surprises:
 - Fresh `npm install` upgraded `oxlint` to 1.89.0, which surfaces 32 pre-existing React warnings in untouched `src/` files (vs 3 in the older version); all M0 worker files lint with 0 warnings and 0 errors.
 Next: M1 (cut `production` branch from `main`, add `APP_MODE` and wrangler environments, create staging resources and test harness).
 
+## M1: Foundations: environments, tests, staging, DONE, 2026-12-12
+Commit: v2.0.0-alpha.1 on production (pushed: yes)
+Built:
+- Cut the long-lived `production` branch from `main` (`7c7c5ad`).
+- Provisioned dedicated staging storage explicitly: D1 `attendclear-staging` (`9f2e1085-3d6a-430b-ae6f-ebd1e4dada2a`) and R2 bucket `attendclear-staging-photos`, applied all 5 migrations via `npm run db:staging`, and uploaded `OPENAI_API_KEY` secrets to both `staging` and `demo`.
+- Configured `wrangler.jsonc` with `demo`, `staging`, and `production` environments, `APP_MODE` (`demo` vs `product`), explicit per-env bindings, `observability: { enabled: true, traces: { enabled: true } }`, and regenerated `worker-configuration.d.ts` via `npm run cf-typegen`. Production D1/R2 and `attendclear.com` routes remain untouched until the M8 launch GATE.
+- Implemented fail-closed `APP_MODE` separation in `worker/lib/util.ts` (`isDemo(env)`), `worker/index.ts` (`createApp(mode)`), and `worker/lib/messaging.ts`: in `product` mode, demo middleware, `/api/demo/*`, `/api/scenarios`, `/api/sheets/samples*`, sandbox reply simulation, and the 5-minute auto-reset cron are not registered at all.
+- Added frontend `__APP_MODE__` build-time gating (`vite.config.ts`, `src/vite-env.d.ts`, `src/mode.ts`, `src/App.tsx`, `src/components/Chrome.tsx`, `src/pages/SnapStart.tsx`) so product builds redirect `/` to `/today`, omit `/lab`, `/welcome`, `DemoBanner`, `LaunchPopup`, demo avatar menu links, and sample sheets (and skip `api.samples()`).
+- Deployed `attendclear-staging` to `staging.attendclear.com` behind Cloudflare Access (`AttendClear Staging`, allowing only `micahberkley@gmail.com`) with `workers_dev: false`, and deployed `attendclear-demo` to `demo.attendclear.com` bound to `chiggitycheck` D1 + `chiggitycheck-photos` R2.
+- Added Vitest 5.1 + `@cloudflare/vitest-plugin` 1.11 test harness (`vitest.config.ts`, `test/tsconfig.json`, `test/setup.ts`) capped at `maxWorkers: 2`, with 3 test suites (`test/matching.test.ts`, `test/report.test.ts`, `test/modes.test.ts`), npm scripts (`dev:product`, `typecheck`, `test`, `build:demo`, `build:staging`, `deploy:demo`, `deploy:staging`, `db:staging`), and `.github/workflows/ci.yml`.
+Proof:
+- `npm run lint`: 0 errors, 32 pre-existing warnings (0 warnings on all M1 files).
+- `npm run typecheck` (`tsc -b`) and `npx tsc -p test/tsconfig.json --noEmit`: passed cleanly.
+- `npm test` (`vitest run --maxWorkers=2`): 3 test files passed, 8 tests passed in 5.99s (`matching.test.ts` 4, `report.test.ts` 1 verifying seeded Q1 FY2027 KPIs/attendance/hours math, `modes.test.ts` 3 verifying product-mode 404s, fail-closed default, and demo-mode 429 rate limits).
+- Staging `workers.dev` pre-cutover smoke test: `GET /api/health` -> `200 {"ok":true,"mode":"product","today":"2026-09-23"}`; `POST /api/demo/reset`, `GET /api/demo/status`, `GET/POST /api/scenarios`, `GET /api/sheets/samples` -> all `404`.
+- Staging Access-gated custom domain (`Version 83e0efbb-b96f-4b29-9b6d-2bf9bd12c792`): `curl -I https://staging.attendclear.com` -> `HTTP/2 302` to `https://theaimogul.cloudflareaccess.com/cdn-cgi/access/login/staging.attendclear.com...` (`www-authenticate: Cloudflare-Access`); `https://attendclear-staging.micahberkley.workers.dev/api/health` -> `HTTP 404` (disabled).
+- Demo custom domain (`Version 149e09b1-065a-47e2-b017-ee3e97148dd9`): `GET https://demo.attendclear.com` -> `HTTP 200`; `GET https://demo.attendclear.com/api/health` -> `HTTP/2 200 {"ok":true,"mode":"demo","today":"2026-09-23"}`.
+- Live demo untouched: `https://attendclear.com/api/health` -> `200 {"ok":true,"today":"2026-09-23"}`.
+Not done / deferred:
+- Automatic staging deploys from GitHub Actions require Micah to add two repository secrets (see QUESTION 1 below); CI checks run immediately and the deploy job skips cleanly until those secrets are added.
+- `attendclear-prod` D1 and `attendclear-photos` R2 remain placeholders until the M8 launch GATE.
+Risks or surprises:
+- Cloudflare's newer `@cloudflare/vitest-plugin` replaces `@cloudflare/vitest-pool-workers` and pairs cleanly with Vite 8 and Vitest 5; setting `remoteBindings: false` prevents local test runs from opening remote AI proxy connections and avoids close timeouts.
+Next: M2 (organizations, email link sign-in, multi-tenant org isolation across D1 and R2).
+
+## QUESTION 1: Add GitHub Actions secrets for automatic staging deploys, 2026-12-12
+Blocking: not blocking (staging deploys work directly via wrangler; CI `check` job runs on every push/PR and `deploy-staging` skips cleanly until secrets are set)
+Context: `.github/workflows/ci.yml` runs lint, typecheck, and tests on `production`, then applies staging D1 migrations and deploys `attendclear-staging` when Cloudflare credentials are configured in GitHub repository secrets. Only a repo admin can add GitHub Actions secrets.
+Options:
+- A (recommended): In GitHub -> `TheAIMogul/AttendClear` -> **Settings** -> **Secrets and variables** -> **Actions** -> **New repository secret**, add:
+  1. `CLOUDFLARE_API_TOKEN` = your Cloudflare API token (same token used for Wrangler deploys)
+  2. `CLOUDFLARE_ACCOUNT_ID` = `a6a9f59cc2ed7f627d40af5d7eefae0f`
+- B: Keep deploying staging manually with `npm run db:staging && npm run deploy:staging` and leave CI as check-only.
+Meanwhile: Deploying staging directly from the build environment at each milestone and moving immediately into M2.
+
+

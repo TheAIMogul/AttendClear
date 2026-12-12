@@ -3,7 +3,7 @@
 // Nothing leaves this system: no real phone receives these messages.
 import type { Lang } from '../../shared/types';
 import { respond } from './ai';
-import { type Env, HttpError, nowISO, LANG_NAME } from './util';
+import { type Env, HttpError, isDemo, nowISO, LANG_NAME } from './util';
 
 type Row = Record<string, any>;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -32,14 +32,16 @@ export async function send(env: Env, ctx: { waitUntil(p: Promise<unknown>): void
     env.DB.prepare(`INSERT INTO activity (kind, text, bold, link, at) VALUES ('send', ?, ?, ?, ?)`).bind(`Sent ${fu.first_name}'s family a ${LANG_NAME[fu.language] ?? ''} message on ${channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}`, `${fu.first_name}'s family`, `/calls/${followupId}`, now),
     env.DB.prepare(`UPDATE integrations SET last_sync_at=? WHERE key=?`).bind(now, channel),
   ]);
-  // Status webhooks, the way the provider delivers them
-  ctx.waitUntil((async () => {
-    await sleep(1200); await event(env, mid, 'sent', { conversation: { origin: { type: 'utility' } } });
-    await sleep(1800); await event(env, mid, 'delivered');
-    await sleep(4500); await event(env, mid, 'read');
-    await sleep(3500);
-    try { await simulateReply(env, followupId, mid, fu); } catch (e) { console.error('sandbox reply failed', e); }
-  })());
+  // Status webhooks and simulated parent reply (demo sandbox only)
+  if (isDemo(env)) {
+    ctx.waitUntil((async () => {
+      await sleep(1200); await event(env, mid, 'sent', { conversation: { origin: { type: 'utility' } } });
+      await sleep(1800); await event(env, mid, 'delivered');
+      await sleep(4500); await event(env, mid, 'read');
+      await sleep(3500);
+      try { await simulateReply(env, followupId, mid, fu); } catch (e) { console.error('sandbox reply failed', e); }
+    })());
+  }
   return mid;
 }
 
