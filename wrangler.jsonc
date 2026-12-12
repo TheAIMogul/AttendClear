@@ -1,6 +1,6 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "chiggitycheck",
+	"name": "attendclear",
 	"main": "worker/index.ts",
 	"compatibility_date": "2026-11-04",
 	"compatibility_flags": ["nodejs_compat"],
@@ -28,7 +28,7 @@
 		"STAFF_NAME": "Marisol",
 		"DECISIONS_MODEL": "gpt-6-luna",
 		"DRAFT_MODEL": "gpt-5.5",
-		"AI_GATEWAY_ID": "chiggitycheck",
+		"AI_GATEWAY_ID": "attendclear",
 		"VISION_MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
 		"VISION_FALLBACK_MODEL": "@cf/moondream/moondream3.1-9B-A2B"
 	},

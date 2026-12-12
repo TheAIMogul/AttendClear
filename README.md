@@ -35,7 +35,7 @@ Marisol runs every program at Tidepath. Her words: *"Every week I copy new sign-
 
 ## Out of the box
 
-- **Cloudflare AI Gateway** (`chiggitycheck`) logs every Workers AI vision read. OpenAI models are called directly with your OpenAI key.
+- **Cloudflare AI Gateway** (`attendclear`) logs every Workers AI vision read. OpenAI models are called directly with your OpenAI key.
 
 - **Cloudflare Workers AI** reads the sheet (`@cf/mistralai/mistral-small-3.1-24b-instruct`, with Moondream and OpenAI vision as fallbacks).
 - **OpenAI Decisions API** (`gpt-6-luna`) answers up to 400 typed questions per call: one predicate per (handwritten row, candidate kid), a second look at every doubtful check mark with the photo attached, a severity score and language choice per kid, and sign-up resolution. The exact request shape:
@@ -90,11 +90,11 @@ Marisol runs every program at Tidepath. Her words: *"Every week I copy new sign-
 npm install
 cp .dev.vars.example .dev.vars        # add your OpenAI key
 npm run seed                          # builds the quarter, renders 29 sheets (real photos from sheets/real win), compiles the reset SQL
-npx wrangler d1 migrations apply chiggitycheck --local
+npx wrangler d1 migrations apply DB --local
 npm run dev                           # http://localhost:5173, then POST /api/demo/reset once
 ```
 
-Deploy: `npm run deploy`, then `npx wrangler d1 migrations apply chiggitycheck --remote`, `tr -d '\n' < key | npx wrangler secret put OPENAI_API_KEY`, and `POST /api/demo/reset`.
+Deploy: `npm run deploy`, then `npx wrangler d1 migrations apply DB --remote`, `tr -d '\n' < key | npx wrangler secret put OPENAI_API_KEY`, and `POST /api/demo/reset`.
 
 ## Demo-only parts
 

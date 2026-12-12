@@ -1,4 +1,4 @@
--- ChiggityCheck schema. Integer keys, ISO-8601 text dates, nothing hard-deleted in normal use.
+-- AttendClear schema. Integer keys, ISO-8601 text dates, nothing hard-deleted in normal use.
 
 CREATE TABLE IF NOT EXISTS families (
   id INTEGER PRIMARY KEY,

@@ -24,7 +24,7 @@ async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise
 
 /* ---------------- Model routing ----------------
  * OpenAI models (Decisions API, gpt-5.5) are called directly with the OpenAI key.
- * Workers AI vision runs through the "chiggitycheck" AI Gateway, which only adds logging (Workers AI bills the same). */
+ * Workers AI vision runs through the "attendclear" AI Gateway, which only adds logging (Workers AI bills the same). */
 const gw = (env: Env) => ({ gateway: { id: env.AI_GATEWAY_ID } });
 async function openai<T>(env: Env, path: string, body: unknown, ms: number, label: string): Promise<T> {
   const res = await withTimeout(fetch(`https://api.openai.com/v1/${path}`, {

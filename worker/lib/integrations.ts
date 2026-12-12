@@ -58,7 +58,7 @@ export async function calendar(env: Env): Promise<string> {
     { name: 'Mentoring · West Little River CC', start: '2026-07-09', time: '163000', end: '183000', rule: 'FREQ=WEEKLY;BYDAY=TH;UNTIL=20261217T235959Z' },
     { name: 'Workshop (alternating sites)', start: '2026-07-07', time: '180000', end: '203000', rule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=TU;UNTIL=20261215T235959Z' },
   ];
-  for (const s of series) lines.push('BEGIN:VEVENT', `UID:${s.start}-${s.time}@chiggitycheck`, `DTSTAMP:20260923T120000Z`, `DTSTART;TZID=America/New_York:${s.start.replace(/-/g, '')}T${s.time}`, `DTEND;TZID=America/New_York:${s.start.replace(/-/g, '')}T${s.end}`, `RRULE:${s.rule}`, `SUMMARY:${s.name}`, 'END:VEVENT');
+  for (const s of series) lines.push('BEGIN:VEVENT', `UID:${s.start}-${s.time}@attendclear`, `DTSTAMP:20260923T120000Z`, `DTSTART;TZID=America/New_York:${s.start.replace(/-/g, '')}T${s.time}`, `DTEND;TZID=America/New_York:${s.start.replace(/-/g, '')}T${s.end}`, `RRULE:${s.rule}`, `SUMMARY:${s.name}`, 'END:VEVENT');
   lines.push('END:VCALENDAR');
   void env; void addDays;
   return lines.join('\r\n');
