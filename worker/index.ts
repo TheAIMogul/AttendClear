@@ -5,6 +5,7 @@ import { refreshFollowups, draftMessage, featuresFor } from './lib/followups';
 import * as edits from './lib/edits';
 import * as integrations from './lib/integrations';
 import * as messaging from './lib/messaging';
+import { DEMO_RESET, EARLY_TESTER_IP, SCENARIO_GLOBAL, SCENARIO_IP, SIGNUP_IP, ipKey, pruneRateLimits, takeSlot } from './lib/ratelimit';
 import { buildScenario, listScenarios, sheetSvg } from './lib/scenario';
 import * as sheets from './lib/sheets';
 import * as signups from './lib/signups';
@@ -21,6 +22,10 @@ app.onError((err, c) => {
   return c.json({ error: { code: 'server_error', message: 'Something went wrong on our side. Try again.' } }, 500);
 });
 const origin = (c: Context<App>) => new URL(c.req.url).origin;
+const rateLimited = (c: Context<App>, retryAfter: number, message: string) => {
+  c.header('Retry-After', String(retryAfter));
+  return c.json({ error: { code: 'rate_limited', message, retry_after: retryAfter } }, 429);
+};
 
 /* ---------- Demo auto-reset: any successful write marks the data changed; the cron restores it an hour later ---------- */
 const NOT_DEMO_DATA = new Set(['/api/early-testers', '/api/demo/reset']);
@@ -124,8 +129,16 @@ app.get('/api/families/:id', async (c) => { const f = await views.familyDetail(c
 app.get('/api/mentors', async (c) => c.json(await views.mentorList(c.env)));
 app.get('/api/mentors/:id', async (c) => { const m = await views.mentorDetail(c.env, Number(c.req.param('id'))); if (!m) throw new HttpError(404, 'no_mentor', 'No such mentor.'); return c.json(m); });
 app.get('/api/signups', async (c) => c.json(await views.signupList(c.env)));
-app.post('/api/signups', async (c) => c.json(await signups.submit(c.env, await c.req.json())));
-app.post('/api/early-testers', async (c) => c.json(await testers.join(c.env, await c.req.json())));
+app.post('/api/signups', async (c) => {
+  const rl = await takeSlot(c.env.DB, 'signups:ip', await ipKey(c.req.raw), SIGNUP_IP.limit, SIGNUP_IP.windowSec);
+  if (!rl.allowed) return rateLimited(c, rl.retryAfter, 'Too many submissions right now. Please try again later.');
+  return c.json(await signups.submit(c.env, await c.req.json()));
+});
+app.post('/api/early-testers', async (c) => {
+  const rl = await takeSlot(c.env.DB, 'early_testers:ip', await ipKey(c.req.raw), EARLY_TESTER_IP.limit, EARLY_TESTER_IP.windowSec);
+  if (!rl.allowed) return rateLimited(c, rl.retryAfter, 'Too many submissions right now. Please try again later.');
+  return c.json(await testers.join(c.env, await c.req.json()));
+});
 app.get('/api/early-testers/count', async (c) => c.json(await testers.count(c.env)));
 app.post('/api/import', async (c) => {
   const form = await c.req.formData();
@@ -180,10 +193,22 @@ app.get('/api/calendar.ics', async (c) => c.body(await integrations.calendar(c.e
 
 /* ---------- Dataset builder ---------- */
 app.get('/api/scenarios', async (c) => c.json(await listScenarios(c.env)));
-app.post('/api/scenarios', async (c) => { const { prompt } = await c.req.json<{ prompt: string }>(); return c.json(await buildScenario(c.env, prompt)); });
+app.post('/api/scenarios', async (c) => {
+  const ipRl = await takeSlot(c.env.DB, 'scenarios:ip', await ipKey(c.req.raw), SCENARIO_IP.limit, SCENARIO_IP.windowSec);
+  if (!ipRl.allowed) return rateLimited(c, ipRl.retryAfter, "You have reached today's limit of 5 built datasets. Try again tomorrow.");
+  const globalRl = await takeSlot(c.env.DB, 'scenarios:global', 'all', SCENARIO_GLOBAL.limit, SCENARIO_GLOBAL.windowSec);
+  if (!globalRl.allowed) return rateLimited(c, globalRl.retryAfter, "Today's demo dataset limit has been reached. Try again tomorrow.");
+  const body = await c.req.json<{ prompt?: string }>().catch(() => ({} as { prompt?: string }));
+  return c.json(await buildScenario(c.env, body.prompt ?? ''));
+});
 
 /* ---------- Demo & about ---------- */
 app.post('/api/demo/reset', async (c) => {
+  const rl = await takeSlot(c.env.DB, 'demo_reset:ip', await ipKey(c.req.raw), DEMO_RESET.limit, DEMO_RESET.windowSec);
+  if (!rl.allowed) {
+    const mins = Math.max(1, Math.ceil(rl.retryAfter / 60));
+    return rateLimited(c, rl.retryAfter, `The demo was just reset. Try again in ${mins} ${mins === 1 ? 'minute' : 'minutes'}.`);
+  }
   const t0 = Date.now();
   await resetDemo(c.env);
   const counts = (await c.env.DB.prepare(`SELECT (SELECT COUNT(*) FROM kids) kids, (SELECT COUNT(*) FROM families) families, (SELECT COUNT(*) FROM sessions) sessions, (SELECT COUNT(*) FROM attendance) attendance, (SELECT COUNT(*) FROM hours) hours, (SELECT COUNT(*) FROM signups) signups`).first()) as Record<string, number>;
@@ -212,8 +237,9 @@ export default {
       })());
       return;
     }
-    // 6am Miami: re-score every active kid and send stale follow-ups back to the call list
+    // 6am Miami: prune old rate-limit counters, re-score every active kid and send stale follow-ups back to the call list
     ctx.waitUntil((async () => {
+      await pruneRateLimits(env.DB);
       await messaging.nudgeStale(env);
       const ids = ((await env.DB.prepare(`SELECT id FROM kids WHERE status!='exited' AND program!='counseling'`).all()).results as { id: number }[]).map((r) => r.id);
       await refreshFollowups(env, ids, { draft: true });
