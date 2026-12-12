@@ -10,6 +10,8 @@ export const SESSION_SLIDE_SEC = 3600; // extend if last seen >= 1 hour ago
 export const LOGIN_TOKEN_TTL_SEC = 15 * 60; // 15 minutes
 export const INVITE_TTL_SEC = 7 * 86400; // 7 days
 
+export const isSelfSignupEnabled = (env: Env): boolean => env.ALLOW_SELF_SIGNUP === 'true';
+
 export interface AuthContext {
   userId: number;
   email: string;
@@ -161,6 +163,15 @@ export async function requestSignInLink(
   const ipRl = await takeSlot(env.DB, 'auth_link:ip', await ipKey(req), AUTH_LINK_IP.limit, AUTH_LINK_IP.windowSec);
   if (!ipRl.allowed) throw new RateLimitError(ipRl.retryAfter, 'Too many sign-in link requests. Please try again in a few minutes.');
 
+  const pendingOrgName = String(body.org_name || '').trim().slice(0, 120) || null;
+  if (pendingOrgName && !isSelfSignupEnabled(env)) {
+    throw new HttpError(
+      403,
+      'self_signup_disabled',
+      'New workspaces are currently invite only. Request early access and we will set up your organization.',
+    );
+  }
+
   const email = String(body.email || '').trim().toLowerCase().slice(0, 200);
   if (!EMAIL_RE.test(email)) throw new HttpError(400, 'invalid_email', 'Enter a valid email address.');
 
@@ -168,7 +179,6 @@ export async function requestSignInLink(
   const emailRl = await takeSlot(env.DB, 'auth_link:email', emailKey, AUTH_LINK_EMAIL.limit, AUTH_LINK_EMAIL.windowSec);
   if (!emailRl.allowed) throw new RateLimitError(emailRl.retryAfter, 'Too many sign-in links requested for this email. Please wait a few minutes.');
 
-  const pendingOrgName = String(body.org_name || '').trim().slice(0, 120) || null;
   const pendingUserName = String(body.name || '').trim().slice(0, 120) || null;
   const generic = { ok: true as const, message: 'If that email has an account, we sent a sign-in link.' };
 
@@ -260,6 +270,14 @@ export async function verifySignInLink(
 
   if (!row) {
     throw new HttpError(400, 'invalid_token', 'This sign-in link is expired or has already been used. Request a new link.');
+  }
+
+  if (row.pending_org_name && !isSelfSignupEnabled(env)) {
+    throw new HttpError(
+      403,
+      'self_signup_disabled',
+      'New workspaces are currently invite only. Request early access and we will set up your organization.',
+    );
   }
 
   let user = await env.DB.prepare(`SELECT id, email, name FROM users WHERE email = ?`).bind(row.email).first<AuthUser>();

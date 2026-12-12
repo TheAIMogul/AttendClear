@@ -489,3 +489,26 @@ Proof:
   - `https://chiggitycheck.micahberkley.com` -> `HTTP/2 200` untouched
   - `https://demo.attendclear.com` -> `HTTP/2 200` untouched
 Next: All `REVIEW 1` fixes (FIX 1 to FIX 8), hardening items, and GATE 2 polish are complete and staged (`v2.0.0-rc.2` on `production`). Await Micah's approval on GATEs 1 to 5 before production cutover or DNS changes.
+
+## RC.3: Invite-only pilot gate (`ALLOW_SELF_SIGNUP`), DONE (staging), 2026-12-12
+Commit: v2.0.0-rc.3 on production (pushed: yes)
+Built:
+- Configured `ALLOW_SELF_SIGNUP` in `wrangler.jsonc` (`"true"` in `env.staging.vars`, `"false"` in `env.production.vars`, omitted/fail-closed on top-level and `demo`), regenerated `worker-configuration.d.ts` via `npm run cf-typegen`, and typed `ALLOW_SELF_SIGNUP?: string` in `worker/lib/util.ts`.
+- Exported fail-closed `isSelfSignupEnabled(env)` (`env.ALLOW_SELF_SIGNUP === 'true'`) in `worker/lib/auth.ts`, exposed `allow_self_signup` on `GET /api/config/public` (`shared/types.ts`, `worker/index.ts`), rejected non-empty `org_name` on `POST /api/auth/request-link` with `403 self_signup_disabled` before inserting `login_tokens` or sending email, and added defense-in-depth `403 self_signup_disabled` on `POST /api/auth/verify` for any token with `pending_org_name` before creating users or organizations. Returning member sign-in and `/api/invites/{preview,accept}` remain fully enabled when `ALLOW_SELF_SIGNUP=false`.
+- Added shared cached `loadPublicConfig()` in `src/api.ts` (reused by `Turnstile.tsx`) and gated `src/pages/SignIn.tsx`: defaults fail-closed to sign-in only, hides the org-creation toggle when `allow_self_signup` is false, and links `"Setting up a new program?"` to `/early-access` (`"Request early access"`). Staging toggle remains unchanged when `allow_self_signup` is true.
+- Added executable pilot provisioning CLI `scripts/provision-pilot-org.mjs` (`--env staging|production`, `--name`, `--owner-email`, `--time-zone`, `--fy-start`, `--host`, `--dry-run`) with input validation, single-quote SQL escaping, `execFileSync` Wrangler invocation (no shell interpolation), unique slug generation, and 32-byte random owner invite token stored ONLY as SHA-256 hex in `invites` (7-day expiry, `role='owner'`).
+Proof:
+- `npm run lint`: 0 errors (0 warnings on all new/modified code).
+- `npm run typecheck` (`tsc -b`) and `npx tsc -p test/tsconfig.json --noEmit`: 0 errors.
+- `npm test` (`vitest run --maxWorkers=2`): 12 test files passed, **49/49 tests passed** in 24.38s (including fail-closed `ALLOW_SELF_SIGNUP` coverage for `'false'`, `undefined`, and `''`, defense-in-depth `/api/auth/verify` rejection, returning sign-in, provisioned owner invite acceptance, and `'true'` self-signup in `test/auth.test.ts`).
+- `npm run build:staging`, `npm run build:production`, and `node scripts/provision-pilot-org.mjs --name "Miami Youth Pilot" --owner-email "director@example.org" --env production --dry-run`: all succeeded cleanly.
+- Staging deploy: `npm run deploy:staging` deployed `attendclear-staging` Version ID `90c0a6a5-8b8c-471e-a5d9-52388ee2b0bd` (Worker startup time: 15 ms, `env.ALLOW_SELF_SIGNUP="true"`, custom domain `staging.attendclear.com`).
+- Live endpoint checks (production and demo untouched):
+  - `https://staging.attendclear.com` -> `HTTP/2 302` to Cloudflare Access (`theaimogul.cloudflareaccess.com`)
+  - `https://attendclear.com` -> `HTTP/2 200` untouched
+  - `https://www.attendclear.com` -> `HTTP/2 200` untouched
+  - `https://check.micahberkley.com` -> `HTTP/2 200` untouched
+  - `https://chiggitycheck.micahberkley.com` -> `HTTP/2 200` untouched
+  - `https://demo.attendclear.com` -> `HTTP/2 200` untouched
+Next: Production launch remains gated on Micah's approval of GATEs 1 to 5; pilot nonprofits can be provisioned via `scripts/provision-pilot-org.mjs` once production D1 is live.
+

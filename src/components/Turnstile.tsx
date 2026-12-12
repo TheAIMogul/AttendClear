@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api'
+import { loadPublicConfig } from '../api'
 
 interface TurnstileApi {
   render: (
@@ -24,15 +24,8 @@ declare global {
   }
 }
 
-let configPromise: Promise<string | null> | null = null
 function loadSiteKey(): Promise<string | null> {
-  if (!configPromise) {
-    configPromise = api.publicConfig().then(
-      (c) => c.turnstile_site_key || null,
-      () => null,
-    )
-  }
-  return configPromise
+  return loadPublicConfig().then((c) => c.turnstile_site_key || null)
 }
 
 let scriptPromise: Promise<TurnstileApi | null> | null = null

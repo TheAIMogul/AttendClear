@@ -9,6 +9,7 @@ export type Env = Cloudflare.Env & {
   AI_GATEWAY_ID: string;
   APP_MODE?: string;
   ALLOW_RESTORE?: string;
+  ALLOW_SELF_SIGNUP?: string;
   EMAIL?: SendEmail;
   OUTBOUND_QUEUE?: Queue;
 };

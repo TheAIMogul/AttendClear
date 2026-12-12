@@ -563,9 +563,10 @@ export interface ManualAttendanceResponse {
   ms: number;
 }
 
-/* ---------------- M7: Public Config (Turnstile), Report PDF & Nightly Backups ---------------- */
+/* ---------------- M7: Public Config (Turnstile & self-signup gate), Report PDF & Nightly Backups ---------------- */
 export interface PublicConfigResponse {
   turnstile_site_key: string | null;
+  allow_self_signup: boolean;
 }
 export interface OrgBackupItem {
   key: string;

@@ -115,6 +115,7 @@
 			"vars": {
 				"APP_MODE": "product",
 				"ALLOW_RESTORE": "true",
+				"ALLOW_SELF_SIGNUP": "true",
 				"EMAIL_FROM": "hello@attendclear.com",
 				"EMAIL_REPLY_DOMAIN": "reply.attendclear.com",
 				"EARLY_ACCESS_ALERT_EMAIL": "micahberkley@gmail.com",
@@ -171,6 +172,7 @@
 			},
 			"vars": {
 				"APP_MODE": "product",
+				"ALLOW_SELF_SIGNUP": "false",
 				"EMAIL_FROM": "hello@attendclear.com",
 				"EMAIL_REPLY_DOMAIN": "reply.attendclear.com",
 				"EARLY_ACCESS_ALERT_EMAIL": "micahberkley@gmail.com",

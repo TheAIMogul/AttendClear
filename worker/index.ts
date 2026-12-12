@@ -185,8 +185,11 @@ export function createApp(mode: AppMode) {
     });
   }
 
-  /* ---------- Public config (Turnstile site key) ---------- */
-  app.get('/api/config/public', (c) => c.json({ turnstile_site_key: c.env.TURNSTILE_SITE_KEY || null }));
+  /* ---------- Public config (Turnstile site key & self-signup gate) ---------- */
+  app.get('/api/config/public', (c) => c.json({
+    turnstile_site_key: c.env.TURNSTILE_SITE_KEY || null,
+    allow_self_signup: auth.isSelfSignupEnabled(c.env),
+  }));
 
   /* ---------- Auth & team ---------- */
   app.get('/api/auth/me', async (c) => {

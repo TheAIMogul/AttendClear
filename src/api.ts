@@ -174,6 +174,17 @@ export const api = {
   runBackup: () => post<OrgBackupResponse>('/api/org/backup'),
 }
 
+let publicConfigPromise: Promise<PublicConfigResponse> | null = null
+export function loadPublicConfig(): Promise<PublicConfigResponse> {
+  if (!publicConfigPromise) {
+    publicConfigPromise = api.publicConfig().catch(() => ({
+      turnstile_site_key: null,
+      allow_self_signup: false,
+    }))
+  }
+  return publicConfigPromise
+}
+
 export function errMsg(e: unknown): string {
   if (e instanceof Error) return e.message
   return 'Something went wrong.'

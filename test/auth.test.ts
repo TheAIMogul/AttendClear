@@ -40,7 +40,15 @@ function extractTokenFromEmail(mail: SentMail): string {
 
 async function callWorker(
   path: string,
-  opts: { method?: string; body?: unknown; cookie?: string; ip?: string; mode?: 'product' | 'demo'; emailBinding?: unknown } = {},
+  opts: {
+    method?: string;
+    body?: unknown;
+    cookie?: string;
+    ip?: string;
+    mode?: 'product' | 'demo';
+    emailBinding?: unknown;
+    allowSelfSignup?: string | undefined;
+  } = {},
 ) {
   const method = (opts.method || 'GET').toUpperCase();
   const headers = new Headers();
@@ -68,6 +76,7 @@ async function callWorker(
   const testEnv = {
     ...baseEnv,
     APP_MODE: opts.mode ?? 'product',
+    ALLOW_SELF_SIGNUP: opts.allowSelfSignup,
     TURNSTILE_SECRET: 'test-turnstile-secret',
     TURNSTILE_HOSTNAMES: 'staging.attendclear.com',
     ...(opts.emailBinding ? { EMAIL: opts.emailBinding } : {}),
@@ -97,6 +106,7 @@ describe('passwordless email auth, sessions, and staff invites', () => {
       method: 'POST',
       ip: '198.51.100.101',
       emailBinding: mail.binding,
+      allowSelfSignup: 'true',
       body: { email: 'nobody@example.test' },
     });
     expect(unknownRes.status).toBe(200);
@@ -108,6 +118,7 @@ describe('passwordless email auth, sessions, and staff invites', () => {
       method: 'POST',
       ip: '198.51.100.102',
       emailBinding: mail.binding,
+      allowSelfSignup: 'true',
       body: { email: 'director@youthclub.test', org_name: 'Miami Youth Club', name: 'Elena Director' },
     });
     expect(reqRes.status).toBe(200);
@@ -123,6 +134,7 @@ describe('passwordless email auth, sessions, and staff invites', () => {
     // Verify link sets HttpOnly, Secure, SameSite=Lax cookie and creates owner membership
     const verifyRes = await callWorker('/api/auth/verify', {
       method: 'POST',
+      allowSelfSignup: 'true',
       body: { token: rawToken },
     });
     expect(verifyRes.status).toBe(200);
@@ -142,6 +154,7 @@ describe('passwordless email auth, sessions, and staff invites', () => {
     // Replay of one-time token fails
     const replayRes = await callWorker('/api/auth/verify', {
       method: 'POST',
+      allowSelfSignup: 'true',
       body: { token: rawToken },
     });
     expect(replayRes.status).toBe(400);
@@ -200,10 +213,12 @@ describe('passwordless email auth, sessions, and staff invites', () => {
       method: 'POST',
       ip: '198.51.100.140',
       emailBinding: mail.binding,
+      allowSelfSignup: 'true',
       body: { email: 'owner@club2.test', org_name: 'Club Two', name: 'Owner Two' },
     });
     const ownerVerify = await callWorker('/api/auth/verify', {
       method: 'POST',
+      allowSelfSignup: 'true',
       body: { token: extractTokenFromEmail(mail.sent[0]) },
     });
     const ownerCookie = extractCookie(ownerVerify)!;
@@ -281,6 +296,150 @@ describe('passwordless email auth, sessions, and staff invites', () => {
     expect(await revPrev.json()).toEqual({ valid: false });
     const revAcc = await callWorker('/api/invites/accept', { method: 'POST', body: { token: inv2Token } });
     expect(revAcc.status).toBe(400);
+  });
+
+  it.each([
+    ['explicit false', 'false', 'false', 160, 162],
+    ['unset', undefined, 'unset', 161, 163],
+    ['empty string', '', 'empty', 164, 165],
+  ])('enforces fail-closed ALLOW_SELF_SIGNUP gate when %s while keeping returning sign-in and owner invites working', async (_label, flagValue, suffix, blockedOctet, returnOctet) => {
+    const mail = makeMockEmail();
+
+    // 1) Public config advertises allow_self_signup: false
+    const cfgRes = await callWorker('/api/config/public', { allowSelfSignup: flagValue });
+    expect(cfgRes.status).toBe(200);
+    const cfg = (await cfgRes.json()) as { turnstile_site_key: string | null; allow_self_signup: boolean };
+    expect(cfg.allow_self_signup).toBe(false);
+
+    // 2) POST /api/auth/request-link with org_name -> 403 self_signup_disabled, 0 tokens, 0 emails
+    const blockedEmail = `blocked-${suffix}@example.test`;
+    const blockedReq = await callWorker('/api/auth/request-link', {
+      method: 'POST',
+      ip: `198.51.100.${blockedOctet}`,
+      emailBinding: mail.binding,
+      allowSelfSignup: flagValue,
+      body: { email: blockedEmail, org_name: `Blocked Org ${suffix}`, name: 'Blocked Director' },
+    });
+    expect(blockedReq.status).toBe(403);
+    expect(await blockedReq.json()).toEqual({
+      error: {
+        code: 'self_signup_disabled',
+        message: 'New workspaces are currently invite only. Request early access and we will set up your organization.',
+      },
+    });
+    expect(mail.sent.length).toBe(0);
+    const blockedTokenRow = await baseEnv.DB.prepare(`SELECT id FROM login_tokens WHERE email = ?`).bind(blockedEmail).first();
+    expect(blockedTokenRow).toBeNull();
+
+    // 3) Defense-in-depth: pre-existing pending_org_name token rejected at /api/auth/verify with 403, 0 orgs created
+    const staleRaw = `stale-signup-token-${suffix}-${Date.now()}`;
+    const staleHash = await hashToken(staleRaw);
+    const staleOrgName = `Stale Pending Org ${suffix}`;
+    const staleEmail = `stale-${suffix}@example.test`;
+    const nowSec = Math.floor(Date.now() / 1000);
+    await baseEnv.DB.prepare(
+      `INSERT INTO login_tokens (token_hash, email, pending_org_name, pending_user_name, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).bind(staleHash, staleEmail, staleOrgName, 'Stale User', nowSec + 900, nowSec).run();
+
+    const staleVerify = await callWorker('/api/auth/verify', {
+      method: 'POST',
+      allowSelfSignup: flagValue,
+      body: { token: staleRaw },
+    });
+    expect(staleVerify.status).toBe(403);
+    expect(((await staleVerify.json()) as { error: { code: string } }).error.code).toBe('self_signup_disabled');
+    expect(await baseEnv.DB.prepare(`SELECT id FROM organizations WHERE name = ?`).bind(staleOrgName).first()).toBeNull();
+    expect(await baseEnv.DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(staleEmail).first()).toBeNull();
+
+    // 4) Provisioned pilot org + owner invite acceptance works 100% with ALLOW_SELF_SIGNUP disabled
+    const pilotSlug = `pilot-org-${suffix}-${Date.now()}`;
+    const pilotOrgName = `Pilot Org ${suffix}`;
+    const pilotOwnerEmail = `pilot-owner-${suffix}@example.test`;
+    const inviteRaw = `pilot-invite-token-${suffix}-${Date.now()}`;
+    const inviteHash = await hashToken(inviteRaw);
+    const orgIns = await baseEnv.DB.prepare(
+      `INSERT INTO organizations (slug, name, time_zone, fiscal_year_start_month) VALUES (?, ?, 'America/New_York', 7)`,
+    ).bind(pilotSlug, pilotOrgName).run();
+    const pilotOrgId = Number(orgIns.meta.last_row_id);
+    await baseEnv.DB.prepare(
+      `INSERT INTO invites (token_hash, org_id, email, role, invited_by_user_id, expires_at, created_at)
+       VALUES (?, ?, ?, 'owner', NULL, ?, ?)`,
+    ).bind(inviteHash, pilotOrgId, pilotOwnerEmail, nowSec + 7 * 86400, nowSec).run();
+
+    const prevRes = await callWorker(`/api/invites/preview?token=${encodeURIComponent(inviteRaw)}`, {
+      allowSelfSignup: flagValue,
+    });
+    expect(prevRes.status).toBe(200);
+    expect(await prevRes.json()).toEqual({
+      valid: true,
+      org_name: pilotOrgName,
+      email: pilotOwnerEmail,
+      role: 'owner',
+    });
+
+    const accRes = await callWorker('/api/invites/accept', {
+      method: 'POST',
+      allowSelfSignup: flagValue,
+      body: { token: inviteRaw, name: 'Pilot Director' },
+    });
+    expect(accRes.status).toBe(200);
+    const pilotCookie = extractCookie(accRes)!;
+    expect(pilotCookie).toBeTruthy();
+    const accJson = (await accRes.json()) as { ok: boolean; role: string; org: { id: number; name: string }; user: { email: string } };
+    expect(accJson).toMatchObject({
+      ok: true,
+      role: 'owner',
+      org: { id: pilotOrgId, name: pilotOrgName },
+      user: { email: pilotOwnerEmail },
+    });
+
+    // 5) Returning member sign-in (without org_name) works 100% when ALLOW_SELF_SIGNUP is disabled
+    const returnReq = await callWorker('/api/auth/request-link', {
+      method: 'POST',
+      ip: `198.51.100.${returnOctet}`,
+      emailBinding: mail.binding,
+      allowSelfSignup: flagValue,
+      body: { email: pilotOwnerEmail },
+    });
+    expect(returnReq.status).toBe(200);
+    expect(mail.sent.length).toBe(1);
+    const returnToken = extractTokenFromEmail(mail.sent[0]);
+
+    const returnVerify = await callWorker('/api/auth/verify', {
+      method: 'POST',
+      allowSelfSignup: flagValue,
+      body: { token: returnToken },
+    });
+    expect(returnVerify.status).toBe(200);
+    expect(extractCookie(returnVerify)).toBeTruthy();
+  });
+
+  it('allows org signup and exposes allow_self_signup: true when ALLOW_SELF_SIGNUP=true', async () => {
+    const mail = makeMockEmail();
+
+    const cfgRes = await callWorker('/api/config/public', { allowSelfSignup: 'true' });
+    expect(cfgRes.status).toBe(200);
+    expect(((await cfgRes.json()) as { allow_self_signup: boolean }).allow_self_signup).toBe(true);
+
+    const reqRes = await callWorker('/api/auth/request-link', {
+      method: 'POST',
+      ip: '198.51.100.170',
+      emailBinding: mail.binding,
+      allowSelfSignup: 'true',
+      body: { email: 'staging-founder@example.test', org_name: 'Staging Pilot Org', name: 'Staging Founder' },
+    });
+    expect(reqRes.status).toBe(200);
+    expect(mail.sent.length).toBe(1);
+
+    const verRes = await callWorker('/api/auth/verify', {
+      method: 'POST',
+      allowSelfSignup: 'true',
+      body: { token: extractTokenFromEmail(mail.sent[0]) },
+    });
+    expect(verRes.status).toBe(200);
+    const body = (await verRes.json()) as { ok: boolean; role: string; org: { name: string } };
+    expect(body).toMatchObject({ ok: true, role: 'owner', org: { name: 'Staging Pilot Org' } });
   });
 
   it('keeps demo mode working without sign-in', async () => {

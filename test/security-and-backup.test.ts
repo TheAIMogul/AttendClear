@@ -140,10 +140,10 @@ describe('M7 report PDF, Turnstile siteverify, OpenAI store:false, and R2 backup
       TURNSTILE_HOSTNAMES: 'staging.attendclear.com',
     };
 
-    // Public config exposes site key (and NEVER secret)
+    // Public config exposes site key (and NEVER secret) and defaults allow_self_signup fail-closed
     const cfg = await callProduct('/api/config/public', { envOverride: tsEnv });
     expect(cfg.status).toBe(200);
-    expect(await cfg.json()).toEqual({ turnstile_site_key: '0x4AAAAAAGsXmcQ0JO_2nPpl' });
+    expect(await cfg.json()).toEqual({ turnstile_site_key: '0x4AAAAAAGsXmcQ0JO_2nPpl', allow_self_signup: false });
 
     // Missing token -> 403 on early-testers & request-link
     expect((await callProduct('/api/early-testers', {
